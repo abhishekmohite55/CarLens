@@ -16,9 +16,9 @@ import pyotp
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 from fastapi import Request, Response
-from sqlalchemy import delete, insert, select
+from sqlalchemy import delete, insert, select, update
 
-from .config import allowed_origins, get_config
+from .config import allowed_origins, get_config, root_admin_email
 from .db import require_engine
 from .models import Session, User
 
@@ -47,6 +47,13 @@ class SignedIn:
     status: str
     tokens: int
     market: str | None = None  # stage M0: the admin's pin on this user (in / us); empty = by location
+    # Step 12 (docs/platform/12-admin-accounts.md): `role` is "admin" only in a session where the 2FA code was entered;
+    # before that an admin account acts as a normal user. admin_account = the stored role is admin.
+    admin_account: bool = False
+    admin_verified: bool = False
+    totp_set: bool = False
+    must_change_password: bool = False
+    root: bool = False
 
 
 # --- pure helpers ---
@@ -124,6 +131,11 @@ def end_session(request: Request, response: Response) -> None:
     response.delete_cookie(COOKIE, path="/")
 
 
+def effective_role(stored_role: str, admin_verified: bool) -> str:
+    """Step 12: an admin account is an admin only in a session where the 2FA code was entered."""
+    return "admin" if stored_role == "admin" and admin_verified else ("user" if stored_role == "admin" else stored_role)
+
+
 def signed_in_user(request: Request) -> SignedIn | None:
     """The user behind the session cookie, or None (no cookie, unknown or expired session)."""
     key = request.cookies.get(COOKIE)
@@ -132,14 +144,27 @@ def signed_in_user(request: Request) -> SignedIn | None:
     now = datetime.now(timezone.utc)
     with require_engine().begin() as conn:
         row = conn.execute(
-            select(User.id, User.email, User.role, User.status, User.tokens, User.market, Session.expires_at)
+            select(User.id, User.email, User.role, User.status, User.tokens, User.market, Session.expires_at,
+                   Session.admin_verified, User.totp_confirmed, User.must_change_password)
             .join(Session, Session.user_id == User.id).where(Session.key_hash == key_hash(key))).first()
         if row is None:
             return None
         if row.expires_at <= now:
             conn.execute(delete(Session).where(Session.key_hash == key_hash(key)))
             return None
-    return SignedIn(row.id, row.email, row.role, row.status, row.tokens, row.market)
+    account = row.role == "admin"
+    return SignedIn(row.id, row.email, effective_role(row.role, bool(row.admin_verified)), row.status, row.tokens,
+                    row.market, admin_account=account, admin_verified=account and bool(row.admin_verified),
+                    totp_set=bool(row.totp_confirmed), must_change_password=bool(row.must_change_password),
+                    root=account and row.email.lower() == root_admin_email())
+
+
+def verify_session(request: Request) -> None:
+    """Step 12: the 2FA code was entered: this session's admin account is an admin from now on."""
+    key = request.cookies.get(COOKIE)
+    if key:
+        with require_engine().begin() as conn:
+            conn.execute(update(Session).where(Session.key_hash == key_hash(key)).values(admin_verified=True))
 
 
 # --- route guards (FastAPI dependencies) ---
@@ -170,4 +195,20 @@ def require_admin(request: Request) -> SignedIn:
     user = require_user(request)
     if user.role != "admin":
         raise AuthError(403, "admin_only", "Only the admin can use this.")
+    return user
+
+
+def require_admin_account(request: Request) -> SignedIn:
+    """Step 12: an admin account, code not entered yet (password change, authenticator setup, code check)."""
+    user = require_user(request)
+    if not user.admin_account:
+        raise AuthError(403, "admin_only", "Only the admin can use this.")
+    return user
+
+
+def require_root(request: Request) -> SignedIn:
+    """Step 12: the root admin (auth.root_admin_email / ROOT_ADMIN_EMAIL), 2FA done."""
+    user = require_admin(request)
+    if not user.root:
+        raise AuthError(403, "root_only", "Only the root admin manages admin accounts.")
     return user
