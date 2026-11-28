@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from contextlib import contextmanager
 from functools import wraps
@@ -342,6 +343,26 @@ def _from_version(version_id: int, data: dict) -> AppConfig:
             _parsed.clear()
         _parsed[version_id] = AppConfig(**data)
     return _parsed[version_id]
+
+
+# --- Server settings from the environment (owner 28 Nov): on AWS, deploy.sh copies Parameter Store /carlens/prod/*
+# into the backend's environment. These are added to / win over the config, so a config save or "Import config.yaml"
+# (laptop values) can never remove the server's own address. On the laptop they are not set: config only. ---
+
+def env_origins() -> list[str]:
+    """ALLOWED_ORIGINS (comma-separated), e.g. https://d12akaiorrfbtx.cloudfront.net. Always allowed, on top of
+    auth.allowed_origins."""
+    return [o.strip().rstrip("/") for o in os.environ.get("ALLOWED_ORIGINS", "").split(",") if o.strip()]
+
+
+def allowed_origins() -> list[str]:
+    """auth.allowed_origins of the config in use plus env_origins()."""
+    return [*get_config().auth.allowed_origins, *env_origins()]
+
+
+def client_ip_header() -> str:
+    """CLIENT_IP_HEADER (e.g. X-Viewer-IP on AWS) wins over auth.client_ip_header when set."""
+    return os.environ.get("CLIENT_IP_HEADER", "").strip() or get_config().auth.client_ip_header
 
 
 def get_config() -> AppConfig:

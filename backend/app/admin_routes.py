@@ -1,6 +1,7 @@
 """/api/admin/* (platform step 6, docs/platform/06-admin.md §6). Admin only; every change is audited."""
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -8,7 +9,7 @@ from pydantic import BaseModel
 
 from . import admin_data, health, settings_store
 from .auth import SignedIn, require_admin
-from .config import get_config
+from .config import env_origins, get_config
 from .graph import ORDER, forget_run
 from .market import MARKETS, US_NODES, checked_market
 from .run_index import is_run_id
@@ -141,7 +142,9 @@ def _origin(request: Request) -> str | None:
 def config(admin: SignedIn = Depends(require_admin)):
     return {**settings_store.get_config_version(),
             "options": {"stop_after": ORDER, "stop_after_us": list(US_NODES), "markets": list(MARKETS),
-                        "providers": list(settings_store.PROVIDERS)}}
+                        "providers": list(settings_store.PROVIDERS)},
+            # owner 28 Nov: what the server adds from Parameter Store (shown under the auth fields)
+            "server": {"allowed_origins": env_origins(), "client_ip_header": os.environ.get("CLIENT_IP_HEADER", "")}}
 
 
 @router.get("/config/versions")
