@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from . import admin_data, health, settings_store
-from .auth import SignedIn, require_admin
+from .auth import SignedIn, require_admin, require_root
 from .config import env_origins, get_config
 from .graph import ORDER, forget_run
 from .market import MARKETS, US_NODES, checked_market
@@ -72,7 +72,7 @@ def tokens(user_id: int, body: TokensBody, admin: SignedIn = Depends(require_adm
 
 @router.post("/users/{user_id}/password")
 def password(user_id: int, body: PasswordBody, admin: SignedIn = Depends(require_admin)):
-    admin_data.reset_password(admin.id, user_id, body.password)
+    admin_data.reset_password(admin.id, user_id, body.password, allow_admin=admin.root)  # admins: root only
     return {"ok": True}
 
 
@@ -84,7 +84,47 @@ def signout(user_id: int, admin: SignedIn = Depends(require_admin)):
 
 @router.delete("/users/{user_id}")
 def remove_user(user_id: int, admin: SignedIn = Depends(require_admin)):
-    admin_data.delete_user(admin.id, user_id)
+    admin_data.delete_user(admin.id, user_id, allow_admin=admin.root)  # admins: root only (step 12)
+    return {"ok": True}
+
+
+# --- step 12: admin accounts, root admin only (docs/platform/12-admin-accounts.md) ---
+
+class NewAdminBody(BaseModel):
+    email: str
+    password: str
+
+
+class EmailBody(BaseModel):
+    email: str
+
+
+@router.post("/admins")
+def new_admin(body: NewAdminBody, root: SignedIn = Depends(require_root)):
+    return {"id": admin_data.create_admin(root.id, body.email, body.password)}
+
+
+@router.post("/users/{user_id}/make-admin")
+def make_admin(user_id: int, root: SignedIn = Depends(require_root)):
+    admin_data.make_admin(root.id, user_id)
+    return {"ok": True}
+
+
+@router.post("/users/{user_id}/remove-admin")
+def remove_admin(user_id: int, root: SignedIn = Depends(require_root)):
+    admin_data.remove_admin(root.id, user_id)
+    return {"ok": True}
+
+
+@router.patch("/users/{user_id}/email")
+def change_email(user_id: int, body: EmailBody, root: SignedIn = Depends(require_root)):
+    admin_data.change_email(root.id, user_id, body.email)
+    return {"ok": True}
+
+
+@router.post("/users/{user_id}/reset-authenticator")
+def reset_authenticator(user_id: int, root: SignedIn = Depends(require_root)):
+    admin_data.reset_authenticator(root.id, user_id)
     return {"ok": True}
 
 

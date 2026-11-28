@@ -286,6 +286,8 @@ class User(Base):
     tokens: Mapped[int] = mapped_column(Integer, default=0)  # runs left (1 token = 1 run)
     market: Mapped[str | None] = mapped_column(Text)  # stage M0: admin's pin (in / us); empty = by location
     totp_secret: Mapped[str | None] = mapped_column(Text)  # authenticator setup key, admin only
+    totp_confirmed: Mapped[bool] = mapped_column(Boolean, default=False)  # step 12: key confirmed with a code
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)  # step 12: welcome password
     failed_logins: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _now()
@@ -299,6 +301,7 @@ class Session(Base):
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), index=True)
     created_at: Mapped[datetime] = _now()
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    admin_verified: Mapped[bool] = mapped_column(Boolean, default=False)  # step 12: the 2FA code was entered here
 
 
 class SignupAttempt(Base):
