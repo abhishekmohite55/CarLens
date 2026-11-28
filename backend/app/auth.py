@@ -18,7 +18,7 @@ from argon2.exceptions import InvalidHashError, VerificationError
 from fastapi import Request, Response
 from sqlalchemy import delete, insert, select
 
-from .config import get_config
+from .config import allowed_origins, get_config
 from .db import require_engine
 from .models import Session, User
 
@@ -146,7 +146,7 @@ def signed_in_user(request: Request) -> SignedIn | None:
 
 def check_origin(request: Request) -> None:
     if request.method in _UNSAFE and not origin_allowed(
-            request.headers.get("origin"), request.headers.get("referer"), get_config().auth.allowed_origins):
+            request.headers.get("origin"), request.headers.get("referer"), allowed_origins()):  # + Parameter Store
         raise AuthError(403, "bad_origin", "Request from an unknown site.")
 
 

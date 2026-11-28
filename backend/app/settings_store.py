@@ -143,7 +143,8 @@ def check_config(data: Any, nodes: list[str], keep_origin: str | None = None) ->
             bad(f"vin.providers.{cfg.vin.provider}.fields", f"needs {', '.join(missing)}")
     if cfg.auth.session_hours <= 0 or cfg.auth.max_failed_logins <= 0 or cfg.auth.lockout_minutes <= 0:
         bad("auth", "session_hours, max_failed_logins and lockout_minutes must be above 0")
-    if keep_origin and keep_origin.rstrip("/") not in {o.rstrip("/") for o in cfg.auth.allowed_origins}:
+    always = {o.rstrip("/") for o in config_mod.env_origins()}  # Parameter Store: a save can never remove these
+    if keep_origin and keep_origin.rstrip("/") not in {o.rstrip("/") for o in cfg.auth.allowed_origins} | always:
         bad("auth.allowed_origins", f"must keep {keep_origin} (the address you are using now), or you lock yourself out")
     if cfg.access.default_tokens < 0:
         bad("access.default_tokens", "cannot be below 0")

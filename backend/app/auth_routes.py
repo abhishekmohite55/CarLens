@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from .auth import AuthError, SignedIn, check_origin, code_matches, end_session, google_client_id, \
     hash_password, password_matches, require_user, start_session, verify_google_token
-from .config import get_config
+from .config import client_ip_header, get_config
 from .users import MIN_PASSWORD, create_user, find_google_user, find_user, is_locked, link_google, \
     looks_like_email, record_failed_login, record_login, signup_allowed, signups_last_hour
 
@@ -47,7 +47,7 @@ def client_ip(header_value: str | None, peer: str | None) -> str:
 def _client_ip(request: Request) -> str:
     # On AWS, CloudFront → Caddy → nginx hide the visitor; a CloudFront Function puts the address in a header,
     # named by auth.client_ip_header (step 8.2). Trusted because Caddy only accepts requests from CloudFront.
-    name = get_config().auth.client_ip_header
+    name = client_ip_header()  # CLIENT_IP_HEADER (Parameter Store) wins over the config (owner 28 Nov)
     return client_ip(request.headers.get(name) if name else None, request.client.host if request.client else None)
 
 

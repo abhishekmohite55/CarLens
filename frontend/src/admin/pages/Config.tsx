@@ -10,7 +10,8 @@ import { ChainEditor, EntryFields, type ModelEntry } from "./ChainEditor";
 
 type Data = Record<string, Record<string, unknown>>;
 type Version = { id: number; active: boolean; saved_at: string; saved_by: string | null; note: string | null; data: Data };
-type Loaded = Version & { options: { stop_after: string[]; stop_after_us: string[]; markets: string[]; providers: string[] } };
+type Loaded = Version & { options: { stop_after: string[]; stop_after_us: string[]; markets: string[]; providers: string[] };
+  server?: { allowed_origins: string[]; client_ip_header: string } }; // owner 28 Nov: from Parameter Store
 type VersionRow = { id: number; saved_at: string; saved_by: string | null; note: string | null };
 type Problem = { field: string; message: string };
 
@@ -174,6 +175,13 @@ export function Config() {
 
   async function load() {
     const data = await api<Loaded>("/api/admin/config");
+    // Parameter Store values the server adds on top of the config: shown under the two auth fields
+    const origins = data.server?.allowed_origins ?? [];
+    HINTS["auth.allowed_origins"] = origins.length
+      ? `Always allowed on this server, from Parameter Store (ALLOWED_ORIGINS): ${origins.join(", ")}. Saving or importing never removes them.`
+      : "Addresses allowed to change data (laptop). On AWS the server's own address comes from Parameter Store ALLOWED_ORIGINS.";
+    if (data.server?.client_ip_header)
+      HINTS["auth.client_ip_header"] = `This server uses ${data.server.client_ip_header} from Parameter Store (CLIENT_IP_HEADER); this field is not used here.`;
     setLoaded(data);
     setDraft(structuredClone(data.data));
     setShown((n) => n + 1);
