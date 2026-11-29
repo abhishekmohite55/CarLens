@@ -35,7 +35,8 @@ export function Users() {
   const [status, setStatus] = useState<(typeof FILTERS)[number]>("");
   const market = useMarket();
   const load = useCallback(() => api<{ users: User[] }>(withMarket(`/api/admin/users${status ? `?status=${status}` : ""}`, market)), [status, market]);
-  const { data, error, act } = useLoad(load);
+  const { data, error, act, reload } = useLoad(load);
+  const [creating, setCreating] = useState(false); // step 12: the "Create admin" box
   const post = (path: string, body?: unknown) => api(path, { method: "POST", body });
   const setMarket = (user: User, value: string | null) =>
     act(() => api(`/api/admin/users/${user.id}/market`, { method: "PATCH", body: { market: value } }));
@@ -90,13 +91,6 @@ export function Users() {
   // --- Step 12: admin accounts, root admin only (docs/platform/12-admin-accounts.md) ---
   const { me } = useMe();
   const isRoot = !!me?.root;
-  function createAdmin() {
-    const email = window.prompt("New admin's email");
-    if (!email) return;
-    if (window.prompt("Type the email again") !== email) return window.alert("The two emails differ. Nothing was created.");
-    const password = window.prompt(`Welcome password for ${email} (at least 10 characters). They choose their own at the first sign-in.`);
-    if (password) act(() => post("/api/admin/admins", { email, password }));
-  }
   function makeAdmin(user: User) {
     if (window.confirm(`Make ${user.email} an admin? They set up an authenticator at their next /admin visit.`))
       act(() => post(`/api/admin/users/${user.id}/make-admin`));
@@ -127,7 +121,6 @@ export function Users() {
     <div>
       <div className="mb-6 flex items-baseline justify-between">
         <h1 className="font-display text-xl sm:text-3xl font-light tracking-tight text-ink">Users & requests</h1>
-        {isRoot && <Button kind="primary" onClick={createAdmin}>Create admin</Button>}
         <select value={status} onChange={(e) => setStatus(e.target.value as typeof status)}
           className="rounded bg-neutral-900 px-3 py-1 text-sm text-neutral-300 outline-none">
           {FILTERS.map((f) => <option key={f || "all"} value={f}>{f || "all"}</option>)}
@@ -218,6 +211,81 @@ export function Users() {
         </table>
         {data?.users.length === 0 && <p className="mt-4 text-sm text-neutral-500">Nobody here.</p>}
       </div>
+      {/* Owner 30 Nov: quiet pill fixed at the bottom-right of the screen; the usual way is "Make admin" on a user who signed up themselves. */}
+      {isRoot && (
+        <>
+          <div className="h-16" aria-hidden="true" />{/* room so the button never covers the last row */}
+          <button onClick={() => setCreating(true)} title="Create an admin with a welcome password"
+            className="fixed right-4 bottom-4 z-20 rounded-full border border-neutral-700/60 bg-neutral-900/70 px-4 py-2 text-xs text-neutral-400 shadow-card backdrop-blur-sm transition-colors hover:bg-neutral-800 hover:text-neutral-200 sm:right-6 sm:bottom-6">
+            + Create admin
+          </button>
+          {creating && <CreateAdminBox onClose={() => setCreating(false)} onCreated={() => { setCreating(false); void reload(); }} />}
+        </>
+      )}
+    </div>
+  );
+}
+
+
+/** Step 12 (owner 30 Nov): the root's "Create admin" box — email twice + welcome password; errors stay in the box. */
+function CreateAdminBox({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+  const [email, setEmail] = useState("");
+  const [again, setAgain] = useState("");
+  const [password, setPassword] = useState("");
+  const [problem, setProblem] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const same = email.trim().toLowerCase() === again.trim().toLowerCase();
+  const ready = email.includes("@") && same && password.length >= 10;
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!ready) return;
+    setBusy(true);
+    setProblem("");
+    try {
+      await api("/api/admin/admins", { method: "POST", body: { email: email.trim(), password } });
+      onCreated();
+    } catch (err) {
+      setProblem(err instanceof Error ? err.message : "Could not create the admin.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  const field = "mt-1.5 w-full rounded-lg border border-neutral-700 bg-neutral-800/60 px-3 py-2.5 text-sm text-neutral-100 outline-none placeholder:text-neutral-600 focus-visible:border-blue-500";
+
+  return (
+    <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/60 p-4 backdrop-blur-sm sm:items-center" onClick={onClose}>
+      <form onSubmit={submit} onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="create-admin-title"
+        className="w-full max-w-sm rounded-2xl border border-neutral-800 bg-neutral-900 p-6 shadow-[0_16px_48px_-16px_#000000cc]">
+        <h2 id="create-admin-title" className="font-display text-lg font-semibold text-neutral-100">Create admin</h2>
+        <p className="mt-1 text-sm text-neutral-400">
+          They sign in with this email and the welcome password, then choose their own password and set up the authenticator.
+          Easier: let them sign up themselves and use <b>Make admin</b> on their row.
+        </p>
+        <label className="mt-5 block text-xs font-medium text-neutral-400">Email
+          <input className={field} type="email" autoFocus autoComplete="off" placeholder="name@gmail.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+        </label>
+        <label className="mt-3 block text-xs font-medium text-neutral-400">Email again
+          <input className={field} type="email" autoComplete="off" placeholder="name@gmail.com" value={again} onChange={(e) => setAgain(e.target.value)} />
+          {again && !same && <span className="mt-1 block text-xs text-amber-400">The two emails differ.</span>}
+        </label>
+        <label className="mt-3 block text-xs font-medium text-neutral-400">Welcome password (at least 10 characters)
+          <input className={`${field} font-mono`} type="text" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} />
+        </label>
+        {problem && <p role="alert" className="mt-4 rounded-lg border border-red-900 bg-red-950/40 px-3 py-2.5 text-sm text-red-400">{problem}</p>}
+        <div className="mt-6 flex justify-end gap-2">
+          <button type="button" onClick={onClose} className="rounded-full px-4 py-2 text-sm text-neutral-400 hover:text-neutral-200">Cancel</button>
+          <button type="submit" disabled={!ready || busy}
+            className="rounded-full bg-neutral-100 px-5 py-2 text-sm font-medium text-neutral-950 hover:bg-white disabled:cursor-not-allowed disabled:opacity-40">
+            {busy ? "Creating…" : "Create admin"}
+          </button>
+        </div>
+      </form>
     </div>
   );
 }
