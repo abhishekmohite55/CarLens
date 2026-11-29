@@ -110,7 +110,7 @@ def create_admin(email: str) -> None:
     secret = pyotp.random_base32()
     with require_engine().begin() as conn:
         conn.execute(insert(User).values(email=email, password_hash=hash_password(password), role="admin",
-                                         status="approved", tokens=0, totp_secret=secret, totp_confirmed=True,
+                                         status="approved", tokens=0, totp_secret=secret,
                                          approved_at=datetime.now(timezone.utc)))
     print(f"Admin {email} created.")
     print("Authenticator app: add an account with a setup key (time based):")

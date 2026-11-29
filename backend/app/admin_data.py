@@ -15,12 +15,12 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.orm import aliased
 
 from .auth import AuthError, hash_password
-from .config import get_config, root_admin_email
+from .config import get_config
 from .db import require_engine
 from .storage import delete_run_files
 from .market import MARKETS
 from .models import AuditLog, Base, NodeRun, Run, RunEvent, Session, User
-from .users import MIN_PASSWORD, looks_like_email, normal_email
+from .users import MIN_PASSWORD
 
 
 def _audit(conn: Connection, admin_id: int, action: str, target: str, details: dict | None = None) -> None:
@@ -70,21 +70,16 @@ def list_users(status: str | None = None, market: str | None = None) -> list[dic
              "locked": bool(r.locked_until and r.locked_until > now), "runs": r.runs, "sessions": r.sessions,
              "created_at": _iso(r.created_at), "approved_at": _iso(r.approved_at),
              "last_login_at": _iso(r.last_login_at),
-             "market": r.market, "run_markets": sorted(r.run_markets or []),
-             # step 12: the root admin's own row cannot be changed from the UI; totp_set = authenticator confirmed
-             "root": r.role == "admin" and r.email.lower() == root_admin_email(), "totp_set": bool(r.totp_confirmed),
-             "must_change_password": bool(r.must_change_password)} for r in rows]
+             "market": r.market, "run_markets": sorted(r.run_markets or [])} for r in rows]
 
 
-def _user(conn: Connection, user_id: int, allow_admin: bool = False):
-    """The user row. Admin rows only for the root admin (allow_admin, step 12); the root's own row never."""
+def _user(conn: Connection, user_id: int):
+    """The user row, refused for the admin account (admin rows are not changed from the app)."""
     user = conn.execute(select(User).where(User.id == user_id).with_for_update()).first()
     if user is None:
         raise AuthError(404, "not_found", "User not found.")
-    if user.role == "admin" and user.email.lower() == root_admin_email():
-        raise AuthError(403, "root_account", "The root admin account is not changed from here.")
-    if user.role == "admin" and not allow_admin:
-        raise AuthError(403, "admin_account", "Only the root admin changes admin accounts.")
+    if user.role == "admin":
+        raise AuthError(403, "admin_account", "The admin account is not changed from here.")
     return user
 
 
@@ -123,16 +118,14 @@ def set_market(admin_id: int, user_id: int, market: str | None) -> None:
         _audit(conn, admin_id, "set_market", f"user {user_id}", {"from": user.market, "to": market, "market": market})
 
 
-def reset_password(admin_id: int, user_id: int, password: str, allow_admin: bool = False) -> None:
-    """New password set by the owner; the lockout is cleared and the user is signed out everywhere.
-    Step 12: for an admin (root only) it is a welcome password, changed at their next /admin visit."""
+def reset_password(admin_id: int, user_id: int, password: str) -> None:
+    """New password set by the owner; the lockout is cleared and the user is signed out everywhere."""
     if len(password) < MIN_PASSWORD:
         raise AuthError(400, "short_password", f"Use at least {MIN_PASSWORD} characters.")
     with require_engine().begin() as conn:
-        user = _user(conn, user_id, allow_admin)
+        _user(conn, user_id)
         conn.execute(update(User).where(User.id == user_id).values(
-            password_hash=hash_password(password), failed_logins=0, locked_until=None,
-            must_change_password=user.role == "admin"))
+            password_hash=hash_password(password), failed_logins=0, locked_until=None))
         conn.execute(delete(Session).where(Session.user_id == user_id))
         _audit(conn, admin_id, "reset_password", f"user {user_id}")
 
@@ -144,82 +137,14 @@ def sign_out_user(admin_id: int, user_id: int) -> None:
         _audit(conn, admin_id, "sign_out_user", f"user {user_id}")
 
 
-def delete_user(admin_id: int, user_id: int, allow_admin: bool = False) -> None:
-    """Only a user without runs (P5): runs keep their owner for the record. Admins: root only (step 12)."""
+def delete_user(admin_id: int, user_id: int) -> None:
+    """Only a user without runs (P5): runs keep their owner for the record."""
     with require_engine().begin() as conn:
-        user = _user(conn, user_id, allow_admin)
+        user = _user(conn, user_id)
         if conn.execute(select(func.count()).select_from(Run).where(Run.user_id == user_id)).scalar_one():
             raise AuthError(409, "has_runs", "This user has runs. Reject or sign out instead.")
         conn.execute(delete(User).where(User.id == user_id))
         _audit(conn, admin_id, "delete_user", f"user {user_id}", {"email": user.email})
-
-
-# --- step 12: admin accounts, root admin only (docs/platform/12-admin-accounts.md) ---
-
-def create_admin(root_id: int, email: str, password: str) -> int:
-    """New admin with a welcome password; authenticator set up at their first /admin visit."""
-    email = normal_email(email)
-    if not looks_like_email(email):
-        raise AuthError(400, "bad_email", "Enter a valid email address.")
-    if len(password) < MIN_PASSWORD:
-        raise AuthError(400, "short_password", f"Use at least {MIN_PASSWORD} characters.")
-    with require_engine().begin() as conn:
-        if conn.execute(select(User.id).where(User.email == email)).first():
-            raise AuthError(409, "email_taken", "This email already has an account: use Make admin on its row.")
-        new_id = conn.execute(insert(User).values(
-            email=email, password_hash=hash_password(password), role="admin", status="approved", tokens=0,
-            must_change_password=True, totp_confirmed=False, approved_at=datetime.now(timezone.utc))
-            .returning(User.id)).scalar_one()
-        _audit(conn, root_id, "create_admin", f"user {new_id}", {"email": email})
-    return new_id
-
-
-def make_admin(root_id: int, user_id: int) -> None:
-    """An existing user (often signed up with Google, so the email is real) becomes an admin."""
-    with require_engine().begin() as conn:
-        user = _user(conn, user_id)
-        conn.execute(update(User).where(User.id == user_id).values(
-            role="admin", status="approved", totp_secret=None, totp_confirmed=False,
-            approved_at=user.approved_at or datetime.now(timezone.utc)))
-        conn.execute(delete(Session).where(Session.user_id == user_id))
-        _audit(conn, root_id, "make_admin", f"user {user_id}", {"email": user.email})
-
-
-def remove_admin(root_id: int, user_id: int) -> None:
-    """Back to a normal user; the authenticator key is dropped and every session ends."""
-    with require_engine().begin() as conn:
-        user = _user(conn, user_id, allow_admin=True)
-        if user.role != "admin":
-            raise AuthError(409, "not_admin", "This user is not an admin.")
-        conn.execute(update(User).where(User.id == user_id).values(
-            role="user", totp_secret=None, totp_confirmed=False, must_change_password=False))
-        conn.execute(delete(Session).where(Session.user_id == user_id))
-        _audit(conn, root_id, "remove_admin", f"user {user_id}", {"email": user.email})
-
-
-def change_email(root_id: int, user_id: int, email: str) -> None:
-    """Fix a typo in an account's email (e.g. …@email.com). Signs them out everywhere."""
-    email = normal_email(email)
-    if not looks_like_email(email):
-        raise AuthError(400, "bad_email", "Enter a valid email address.")
-    with require_engine().begin() as conn:
-        user = _user(conn, user_id, allow_admin=True)
-        if conn.execute(select(User.id).where(User.email == email, User.id != user_id)).first():
-            raise AuthError(409, "email_taken", "Another account already has this email.")
-        conn.execute(update(User).where(User.id == user_id).values(email=email))
-        conn.execute(delete(Session).where(Session.user_id == user_id))
-        _audit(conn, root_id, "change_email", f"user {user_id}", {"from": user.email, "to": email})
-
-
-def reset_authenticator(root_id: int, user_id: int) -> None:
-    """Lost phone: the key is dropped; the admin sets up a new one at their next /admin visit."""
-    with require_engine().begin() as conn:
-        user = _user(conn, user_id, allow_admin=True)
-        if user.role != "admin":
-            raise AuthError(409, "not_admin", "This user is not an admin.")
-        conn.execute(update(User).where(User.id == user_id).values(totp_secret=None, totp_confirmed=False))
-        conn.execute(delete(Session).where(Session.user_id == user_id))
-        _audit(conn, root_id, "reset_authenticator", f"user {user_id}", {"email": user.email})
 
 
 # --- runs ---

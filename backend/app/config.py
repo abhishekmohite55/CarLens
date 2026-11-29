@@ -205,7 +205,6 @@ class AuthConfig(BaseModel):
     cookie_secure: bool = False  # true on AWS (https only)
     allowed_origins: list[str] = ["http://127.0.0.1:8000", "http://localhost:8000", "http://localhost:5173"]
     client_ip_header: str = ""  # step 8.2: "X-Viewer-IP" on AWS (set by a CloudFront Function); empty = direct address
-    root_admin_email: str = "abhishekmohite55@gmail.com"  # step 12: the only admin who manages admin accounts
 
 
 class AccessConfig(BaseModel):
@@ -364,11 +363,6 @@ def allowed_origins() -> list[str]:
 def client_ip_header() -> str:
     """CLIENT_IP_HEADER (e.g. X-Viewer-IP on AWS) wins over auth.client_ip_header when set."""
     return os.environ.get("CLIENT_IP_HEADER", "").strip() or get_config().auth.client_ip_header
-
-
-def root_admin_email() -> str:
-    """Step 12: ROOT_ADMIN_EMAIL (Parameter Store) wins over auth.root_admin_email; lowercase."""
-    return (os.environ.get("ROOT_ADMIN_EMAIL", "").strip() or get_config().auth.root_admin_email).strip().lower()
 
 
 def get_config() -> AppConfig:

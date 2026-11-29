@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../shared/api";
-import { useMe } from "../../shared/useMe";
 import { MarketTag, useMarket, withMarket } from "../market";
 import { Badge, Button, td, th, useLoad, when } from "../ui";
 
@@ -8,7 +7,6 @@ type User = {
   id: number; email: string; role: string; status: string; tokens: number; has_password: boolean; google: boolean;
   locked: boolean; runs: number; sessions: number; created_at: string; last_login_at: string | null;
   market: "in" | "us" | null; run_markets: string[]; // stage M0: admin's pin; markets of their runs
-  root?: boolean; totp_set?: boolean; must_change_password?: boolean; // step 12
 };
 const FILTERS = ["", "approved", "rejected", "pending"] as const;
 
@@ -87,47 +85,10 @@ export function Users() {
     if (window.confirm(`Delete ${user.email}? This cannot be undone.`)) act(() => api(`/api/admin/users/${user.id}`, { method: "DELETE" }));
   }
 
-  // --- Step 12: admin accounts, root admin only (docs/platform/12-admin-accounts.md) ---
-  const { me } = useMe();
-  const isRoot = !!me?.root;
-  function createAdmin() {
-    const email = window.prompt("New admin's email");
-    if (!email) return;
-    if (window.prompt("Type the email again") !== email) return window.alert("The two emails differ. Nothing was created.");
-    const password = window.prompt(`Welcome password for ${email} (at least 10 characters). They choose their own at the first sign-in.`);
-    if (password) act(() => post("/api/admin/admins", { email, password }));
-  }
-  function makeAdmin(user: User) {
-    if (window.confirm(`Make ${user.email} an admin? They set up an authenticator at their next /admin visit.`))
-      act(() => post(`/api/admin/users/${user.id}/make-admin`));
-  }
-  function changeEmail(user: User) {
-    const email = window.prompt(`New email for ${user.email}`, user.email);
-    if (!email || email === user.email) return;
-    if (window.prompt("Type the new email again") !== email) return window.alert("The two emails differ. Nothing changed.");
-    act(() => api(`/api/admin/users/${user.id}/email`, { method: "PATCH", body: { email } }));
-  }
-  function adminActions(u: User) {
-    return (
-      <>
-        <Button onClick={() => changeEmail(u)}>Change email</Button>
-        <Button onClick={() => resetPassword(u)}>Set password</Button>
-        <Button onClick={() => { if (window.confirm(`Reset the authenticator of ${u.email}? They set up a new one at their next /admin visit.`)) act(() => post(`/api/admin/users/${u.id}/reset-authenticator`)); }}>Reset authenticator</Button>
-        <Button onClick={() => { if (window.confirm(`Remove admin rights from ${u.email}?`)) act(() => post(`/api/admin/users/${u.id}/remove-admin`)); }}>Remove admin</Button>
-        {u.sessions > 0 && <Button onClick={() => act(() => post(`/api/admin/users/${u.id}/signout`))}>Sign out</Button>}
-        {u.runs === 0 && <Button kind="danger" onClick={() => remove(u)}>Delete</Button>}
-      </>
-    );
-  }
-  const adminNote = (u: User) => u.role === "admin" && (
-    <span className="ml-1.5 text-xs text-neutral-500">{u.root ? "root" : !u.totp_set ? "2FA not set" : ""}{u.must_change_password ? " · welcome password" : ""}</span>
-  );
-
   return (
     <div>
       <div className="mb-6 flex items-baseline justify-between">
         <h1 className="font-display text-xl sm:text-3xl font-light tracking-tight text-ink">Users & requests</h1>
-        {isRoot && <Button kind="primary" onClick={createAdmin}>Create admin</Button>}
         <select value={status} onChange={(e) => setStatus(e.target.value as typeof status)}
           className="rounded bg-neutral-900 px-3 py-1 text-sm text-neutral-300 outline-none">
           {FILTERS.map((f) => <option key={f || "all"} value={f}>{f || "all"}</option>)}
@@ -140,7 +101,7 @@ export function Users() {
           <div key={u.id} className="rounded-2xl bg-card px-4 py-3 shadow-card">
             <div className="flex items-start justify-between gap-2">
               <span className="min-w-0 truncate text-sm text-neutral-200">
-                {u.email}<UserTags user={u} />{adminNote(u)}{u.locked && <span className="ml-1.5 text-xs text-amber-400">locked</span>}
+                {u.email}<UserTags user={u} />{u.locked && <span className="ml-1.5 text-xs text-amber-400">locked</span>}
               </span>
               <Badge text={u.role === "admin" ? "admin" : u.status} />
             </div>
@@ -167,10 +128,8 @@ export function Users() {
                 <Button onClick={() => resetPassword(u)}>Reset password</Button>
                 {u.sessions > 0 && <Button onClick={() => act(() => post(`/api/admin/users/${u.id}/signout`))}>Sign out</Button>}
                 {u.runs === 0 && <Button kind="danger" onClick={() => remove(u)}>Delete</Button>}
-                {isRoot && <Button onClick={() => makeAdmin(u)}>Make admin</Button>}
               </div>
             )}
-            {u.role === "admin" && isRoot && !u.root && <div className="mt-2 flex flex-wrap gap-1">{adminActions(u)}</div>}
           </div>
         ))}
         {data?.users.length === 0 && <p className="mt-4 text-sm text-neutral-500">Nobody here.</p>}
@@ -184,7 +143,7 @@ export function Users() {
           <tbody>
             {data?.users.map((u) => (
               <tr key={u.id}>
-                <td className={td}>{u.email}<UserTags user={u} />{adminNote(u)}{u.locked && <span className="ml-2 text-xs text-amber-400">locked</span>}</td>
+                <td className={td}>{u.email}<UserTags user={u} />{u.locked && <span className="ml-2 text-xs text-amber-400">locked</span>}</td>
                 <td className={td}>{[u.google && "Google", u.has_password && "password"].filter(Boolean).join(" + ")}</td>
                 <td className={td}><Badge text={u.role === "admin" ? "admin" : u.status} /></td>
                 <td className={td}><MarketPin user={u} onSet={(m) => setMarket(u, m)} /></td>
@@ -207,10 +166,8 @@ export function Users() {
                       <Button onClick={() => resetPassword(u)}>Reset password</Button>
                       {u.sessions > 0 && <Button onClick={() => act(() => post(`/api/admin/users/${u.id}/signout`))}>Sign out</Button>}
                       {u.runs === 0 && <Button kind="danger" onClick={() => remove(u)}>Delete</Button>}
-                      {isRoot && <Button onClick={() => makeAdmin(u)}>Make admin</Button>}
                     </span>
                   )}
-                  {u.role === "admin" && isRoot && !u.root && <span className="flex flex-wrap gap-1">{adminActions(u)}</span>}
                 </td>
               </tr>
             ))}

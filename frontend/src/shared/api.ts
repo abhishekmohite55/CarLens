@@ -22,7 +22,4 @@ export async function api<T>(path: string, options: { method?: string; body?: un
   return data as T;
 }
 
-export type Me = { email: string; role: "admin" | "user"; status: "pending" | "approved" | "rejected"; tokens: number;
-  // Step 12 (docs/platform/12-admin-accounts.md): only for admin accounts. role is "admin" only after the 6-digit code
-  // in this session (admin_verified); before that the account acts as a normal user.
-  admin_account?: boolean; admin_verified?: boolean; totp_set?: boolean; must_change_password?: boolean; root?: boolean };
+export type Me = { email: string; role: "admin" | "user"; status: "pending" | "approved" | "rejected"; tokens: number };

@@ -18,12 +18,11 @@ def _admin(db_engine, email):
     with db_engine.begin() as conn:
         conn.execute(delete(User).where(User.email == email))
         conn.execute(insert(User).values(email=email, password_hash=hash_password("admin password 1"), role="admin",
-                                         status="approved", tokens=0, totp_secret=secret, totp_confirmed=True))
+                                         status="approved", tokens=0, totp_secret=secret))
     return secret
 
 
 def test_admin_signs_in_with_password_and_code(db_engine):
-    """Step 12: sign-in gives a normal session; the 6-digit code at /admin makes it an admin session."""
     secret = _admin(db_engine, "admin-a@test")
     from app.main import app
     client = TestClient(app)
@@ -31,16 +30,12 @@ def test_admin_signs_in_with_password_and_code(db_engine):
     assert client.get("/inspector", follow_redirects=False).headers["location"] == "/admin"
     assert client.get("/api/auth/me").status_code == 401
 
-    r = client.post("/api/auth/login", json={"email": "Admin-A@test", "password": "admin password 1"}, headers=ORIGIN)
-    assert r.status_code == 200 and r.json()["role"] == "user" and r.json()["admin_account"] is True
-    assert r.json()["admin_verified"] is False and r.json()["totp_set"] is True
-    assert client.get("/inspector", follow_redirects=False).headers["location"] == "/admin"  # no code yet
-    assert client.get("/api/admin/users").status_code == 403
+    r = client.post("/api/auth/login", json={"email": "admin-a@test", "password": "admin password 1"}, headers=ORIGIN)
+    assert r.json()["error"]["code"] == "code_required"
 
-    r = client.post("/api/auth/admin/verify", json={"code": "000000"}, headers=ORIGIN)
-    assert r.json()["error"]["code"] in ("wrong_code",)
-    r = client.post("/api/auth/admin/verify", json={"code": pyotp.TOTP(secret).now()}, headers=ORIGIN)
-    assert r.status_code == 200 and r.json()["role"] == "admin" and r.json()["admin_verified"] is True
+    r = client.post("/api/auth/login", headers=ORIGIN, json={
+        "email": "Admin-A@test", "password": "admin password 1", "code": pyotp.TOTP(secret).now()})
+    assert r.status_code == 200 and r.json()["role"] == "admin"
     assert client.get("/api/auth/me").json()["email"] == "admin-a@test"
     page = client.get("/inspector", follow_redirects=False)
     assert page.status_code == 200 and page.headers["cache-control"] == "no-store"
@@ -57,7 +52,8 @@ def test_wrong_tries_lock_the_email(db_engine):
     for _ in range(4):
         r = client.post("/api/auth/login", json={"email": "admin-b@test", "password": "wrong password"}, headers=ORIGIN)
         assert r.json()["error"]["code"] == "wrong_login"
-    r = client.post("/api/auth/login", headers=ORIGIN, json={"email": "admin-b@test", "password": "admin password 1"})
+    r = client.post("/api/auth/login", headers=ORIGIN, json={
+        "email": "admin-b@test", "password": "admin password 1", "code": pyotp.TOTP(secret).now()})
     assert r.status_code == 429
 
 
