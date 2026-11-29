@@ -51,7 +51,7 @@ def test_admin_signs_in_with_password_and_code(db_engine):
 
 
 def test_wrong_tries_lock_the_email(db_engine):
-    secret = _admin(db_engine, "admin-b@test")
+    _admin(db_engine, "admin-b@test")  # step 12: no code at sign-in, so its key is not needed here
     from app.main import app
     client = TestClient(app)
     for _ in range(4):
