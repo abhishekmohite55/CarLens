@@ -62,7 +62,8 @@ def test_google_sign_in_creates_or_links_one_account(client, monkeypatch):
     assert client.post("/api/auth/google", json={"credential": "x"}, headers=ORIGIN).json()["email"] == "user3@gmail.com"
 
 
-def test_google_refused_for_admin_and_unverified_email(client, db_engine, monkeypatch):
+def test_google_for_admin_and_refused_for_unverified_email(client, db_engine, monkeypatch):
+    """Step 12: an admin signs in with Google too; admin rights wait for the code at /admin."""
     from app.auth import hash_password
     from app.models import User
     with db_engine.begin() as conn:
@@ -72,7 +73,8 @@ def test_google_refused_for_admin_and_unverified_email(client, db_engine, monkey
     import app.auth_routes as routes
     monkeypatch.setattr(routes, "verify_google_token",
                         lambda credential: {"sub": "g-admin", "email": "admin-g@test", "email_verified": True})
-    assert client.post("/api/auth/google", json={"credential": "x"}, headers=ORIGIN).json()["error"]["code"] == "admin_password_only"
+    me = client.post("/api/auth/google", json={"credential": "x"}, headers=ORIGIN).json()
+    assert me["email"] == "admin-g@test" and me["role"] == "user" and me["admin_account"] is True
 
     monkeypatch.setattr(routes, "verify_google_token",
                         lambda credential: {"sub": "g-9", "email": "x@gmail.com", "email_verified": False})

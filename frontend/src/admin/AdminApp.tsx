@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { NavLink, Navigate, Route, Routes, useLocation } from "react-router";
 import { api } from "../shared/api";
-import { SignIn } from "../shared/SignIn";
+import { AdminGate, SignIn } from "../shared/SignIn";
 import { useMe } from "../shared/useMe";
 import { Audit } from "./pages/Audit";
 import { Config } from "./pages/Config";
@@ -32,6 +32,8 @@ export function AdminApp() {
     return <div className="flex min-h-screen items-center justify-center bg-page font-admin text-sm text-ink-3">Connecting to CarLens…</div>;
   }
   if (me === null) return <SignIn title="CarLens admin" onSignedIn={setMe} />;
+  // Step 12: an admin account signed in (password or Google) becomes an admin here: own password → authenticator → code.
+  if (me.admin_account && !me.admin_verified) return <AdminGate me={me} onChanged={setMe} onSignOut={signOut} />;
   if (me.role !== "admin") {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-page text-ink">
