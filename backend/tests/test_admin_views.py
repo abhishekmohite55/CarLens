@@ -12,7 +12,7 @@ from sqlalchemy import insert
 
 @pytest.fixture
 def admin(db_engine):
-    from app.auth import SignedIn, hash_password, require_admin
+    from app.auth import SignedIn, hash_password, require_admin, require_root
     from app.main import app
     from app.models import User
     email = f"admin{uuid4().hex[:10]}@runs.test"
@@ -20,7 +20,8 @@ def admin(db_engine):
         admin_id = conn.execute(insert(User).values(email=email, password_hash=hash_password("x" * 12), role="admin",
                                                     status="approved", tokens=0, totp_secret="SECRET")
                                 .returning(User.id)).scalar_one()
-    app.dependency_overrides[require_admin] = lambda: SignedIn(admin_id, email, "admin", "approved", 0)
+    app.dependency_overrides[require_admin] = lambda: SignedIn(admin_id, email, "admin", "approved", 0, root=True)
+    app.dependency_overrides[require_root] = lambda: SignedIn(admin_id, email, "admin", "approved", 0, root=True)  # step 13: the root admin (sees India)
     yield TestClient(app), email
     app.dependency_overrides.clear()
 

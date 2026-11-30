@@ -22,8 +22,10 @@ def _admin(db_engine, email):
     return secret
 
 
-def test_admin_signs_in_with_password_and_code(db_engine):
-    """Step 12: sign-in gives a normal session; the 6-digit code at /admin makes it an admin session."""
+def test_admin_signs_in_with_password_and_code(db_engine, monkeypatch):
+    """Step 12: sign-in gives a normal session; the 6-digit code at /admin makes it an admin session.
+    Step 13: the inspector and API docs are the root admin's (this admin is the root here)."""
+    monkeypatch.setenv("ROOT_ADMIN_EMAIL", "admin-a@test")
     secret = _admin(db_engine, "admin-a@test")
     from app.main import app
     client = TestClient(app)

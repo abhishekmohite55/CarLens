@@ -10,7 +10,8 @@ import shutil
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import String, Table, Text, cast, delete, distinct, false, func, insert, or_, select, text, update
+from sqlalchemy import (String, Table, Text, and_, cast, delete, distinct, false, func, insert, or_, select, text,
+                        update)
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import aliased
 
@@ -18,7 +19,8 @@ from .auth import AuthError, hash_password
 from .config import get_config, root_admin_email
 from .db import require_engine
 from .storage import delete_run_files
-from .market import MARKETS
+from .market import MARKETS, US_HIDDEN_NODES
+from .settings_store import us_only_keys
 from .models import AuditLog, Base, NodeRun, Run, RunEvent, Session, User
 from .users import MIN_PASSWORD, looks_like_email, normal_email
 
@@ -40,20 +42,39 @@ def new_tokens(current: int, set_to: int | None, add: int | None) -> int:
 
 # --- market filter (stage M0): None = every market ---
 
-def _user_in_market(market: str):
-    """Owner's rule (26 Nov): a user belongs to a market when pinned to it, or when they have a run in it."""
+def _user_in_market(market: str, us_view: bool = False):
+    """Owner's rule (26 Nov): a user belongs to a market when pinned to it, or when they have a run in it.
+    us_view (step 13, an admin who is not the root): every user except those pinned to India or with India runs only
+    (a new user with no run is shown)."""
+    if us_view:
+        india_runs = select(Run.user_id).where(Run.market == "in", Run.user_id.is_not(None))
+        us_runs = select(Run.user_id).where(Run.market == "us", Run.user_id.is_not(None))
+        return and_(or_(User.market.is_(None), User.market != "in"),
+                    or_(User.id.not_in(india_runs), User.id.in_(us_runs)))
     return or_(User.market == market, User.id.in_(select(Run.user_id).where(Run.market == market)))
+
+
+def run_in_view(run_id: str, us_view: bool) -> None:
+    """Step 13: an admin who is not the root acts on US runs only; any other run answers 404 (ids cannot be probed)."""
+    if not us_view:
+        return
+    with require_engine().connect() as conn:
+        market = conn.execute(select(Run.market).where(Run.id == run_id)).scalar_one_or_none()
+    if market != "us":
+        raise AuthError(404, "not_found", "Run not found.")
 
 
 # --- users ---
 
-def list_users(status: str | None = None, market: str | None = None) -> list[dict[str, Any]]:
+def list_users(status: str | None = None, market: str | None = None, us_view: bool = False) -> list[dict[str, Any]]:
+    """us_view (step 13): users outside India only; their run count and run markets count US runs only."""
     now = datetime.now(timezone.utc)
-    runs = select(Run.user_id, func.count().label("n")).group_by(Run.user_id).subquery()
+    shown_runs = [Run.market == "us"] if us_view else []
+    runs = select(Run.user_id, func.count().label("n")).where(*shown_runs).group_by(Run.user_id).subquery()
     sessions = (select(Session.user_id, func.count().label("n")).where(Session.expires_at > now)
                 .group_by(Session.user_id).subquery())
     run_markets = (select(Run.user_id, func.array_agg(distinct(Run.market)).label("markets"))
-                   .group_by(Run.user_id).subquery())
+                   .where(*shown_runs).group_by(Run.user_id).subquery())
     q = (select(User, func.coalesce(runs.c.n, 0).label("runs"), func.coalesce(sessions.c.n, 0).label("sessions"),
                 run_markets.c.markets.label("run_markets"))
          .outerjoin(runs, runs.c.user_id == User.id).outerjoin(sessions, sessions.c.user_id == User.id)
@@ -61,8 +82,8 @@ def list_users(status: str | None = None, market: str | None = None) -> list[dic
          .order_by(User.created_at.desc()))
     if status:
         q = q.where(User.status == status)
-    if market:
-        q = q.where(_user_in_market(market))
+    if market or us_view:
+        q = q.where(_user_in_market(market, us_view))
     with require_engine().connect() as conn:
         rows = conn.execute(q).all()
     return [{"id": r.id, "email": r.email, "role": r.role, "status": r.status, "tokens": r.tokens,
@@ -72,7 +93,9 @@ def list_users(status: str | None = None, market: str | None = None) -> list[dic
              "last_login_at": _iso(r.last_login_at),
              "market": r.market, "run_markets": sorted(r.run_markets or []),
              # step 12: the root admin's own row cannot be changed from the UI; totp_set = authenticator confirmed
-             "root": r.role == "admin" and r.email.lower() == root_admin_email(), "totp_set": bool(r.totp_confirmed),
+             # step 13: another admin sees the root as a normal admin (us_view: never marked root)
+             "root": not us_view and r.role == "admin" and r.email.lower() == root_admin_email(),
+             "totp_set": bool(r.totp_confirmed),
              "must_change_password": bool(r.must_change_password)} for r in rows]
 
 
@@ -81,10 +104,10 @@ def _user(conn: Connection, user_id: int, allow_admin: bool = False):
     user = conn.execute(select(User).where(User.id == user_id).with_for_update()).first()
     if user is None:
         raise AuthError(404, "not_found", "User not found.")
+    if user.role == "admin" and not allow_admin:  # step 13: the same answer for the root's row (not named)
+        raise AuthError(403, "admin_account", "Admin accounts are not changed from here.")
     if user.role == "admin" and user.email.lower() == root_admin_email():
         raise AuthError(403, "root_account", "The root admin account is not changed from here.")
-    if user.role == "admin" and not allow_admin:
-        raise AuthError(403, "admin_account", "Only the root admin changes admin accounts.")
     return user
 
 
@@ -247,12 +270,16 @@ def step_status(node: str, status: str, finished_at: datetime | None) -> str:
     return "awaiting_confirm" if node == "confirm" and status == "running" and finished_at is None else status
 
 
-def run_steps(run_id: str) -> list[dict[str, Any]]:
-    """Every node attempt of a run, oldest first (a re-run or resume adds a row)."""
+def run_steps(run_id: str, us_view: bool = False) -> list[dict[str, Any]]:
+    """Every node attempt of a run, oldest first (a re-run or resume adds a row).
+    Step 13: a US run never lists confirm / photos (older runs have "skipped" rows); us_view = US runs only."""
     with require_engine().connect() as conn:
-        if conn.execute(select(Run.id).where(Run.id == run_id)).first() is None:
+        market = conn.execute(select(Run.market).where(Run.id == run_id)).scalar_one_or_none()
+        if market is None or (us_view and market != "us"):
             raise AuthError(404, "not_found", "Run not found.")
-        rows = conn.execute(select(NodeRun).where(NodeRun.run_id == run_id).order_by(NodeRun.started_at)).all()
+        hidden = list(US_HIDDEN_NODES) if market == "us" else []
+        rows = conn.execute(select(NodeRun).where(NodeRun.run_id == run_id, NodeRun.node.not_in(hidden))
+                            .order_by(NodeRun.started_at)).all()
     return [{"node": r.node, "status": step_status(r.node, r.status, r.finished_at),
              "started_at": _iso(r.started_at), "finished_at": _iso(r.finished_at),
              "seconds": round((r.finished_at - r.started_at).total_seconds(), 1) if r.finished_at else None,
@@ -317,17 +344,29 @@ def _audit_market():
     return func.coalesce(AuditLog.details["market"].astext, target_run, target_user)
 
 
-def list_audit(action: str | None = None, limit: int = 200, market: str | None = None) -> list[dict[str, Any]]:
+def _us_only_details(details: Any) -> Any:
+    """Step 13: audit details without India setting paths (auto_config "added", save_config "changed")."""
+    if not isinstance(details, dict):
+        return details
+    return {k: us_only_keys(v) if k in ("added", "changed") else v for k, v in details.items()}
+
+
+def list_audit(action: str | None = None, limit: int = 200, market: str | None = None,
+               us_view: bool = False) -> list[dict[str, Any]]:
+    """us_view (step 13): US rows and rows of no market (config, deploys, users with no run), India paths removed."""
     row_market = _audit_market().label("market")
     q = (select(AuditLog.id, AuditLog.at, AuditLog.action, AuditLog.target, AuditLog.details, User.email, row_market)
          .outerjoin(User, User.id == AuditLog.admin_id).order_by(AuditLog.at.desc(), AuditLog.id.desc()).limit(limit))
     if action:
         q = q.where(AuditLog.action == action)
-    if market:
+    if us_view:
+        q = q.where(func.coalesce(_audit_market(), "us") == "us")
+    elif market:
         q = q.where(_audit_market() == market)
     with require_engine().connect() as conn:
         return [{"id": r.id, "at": _iso(r.at), "admin": r.email, "action": r.action, "target": r.target,
-                 "details": r.details, "market": r.market} for r in conn.execute(q)]
+                 "details": _us_only_details(r.details) if us_view else r.details, "market": r.market}
+                for r in conn.execute(q)]
 
 
 # --- dashboard (stage 6.4, 06-admin.md §6.6) ---
@@ -346,21 +385,31 @@ def _run_of(col: str) -> str:
 
 
 def _user_of(col: str) -> str:
-    return (f"({_ALL} OR {col} IN (SELECT id FROM users WHERE market = :market)"
-            f" OR {col} IN (SELECT user_id FROM runs WHERE market = :market))")
+    """:us_view (step 13): users outside India (same rule as _user_in_market), else users of :market."""
+    not_india = (f"{col} NOT IN (SELECT id FROM users WHERE market = 'in')"
+                 f" AND ({col} NOT IN (SELECT user_id FROM runs WHERE market = 'in' AND user_id IS NOT NULL)"
+                 f" OR {col} IN (SELECT user_id FROM runs WHERE market = 'us'))")
+    return (f"((CAST(:us_view AS boolean) AND {not_india}) OR (NOT CAST(:us_view AS boolean) AND"
+            f" ({_ALL} OR {col} IN (SELECT id FROM users WHERE market = :market)"
+            f" OR {col} IN (SELECT user_id FROM runs WHERE market = :market))))")
 
 
-def dashboard(days: int = 30, flag_window_min: int = 60, flag_count: int = 3, market: str | None = None) -> dict[str, Any]:
+def dashboard(days: int = 30, flag_window_min: int = 60, flag_count: int = 3, market: str | None = None,
+              us_view: bool = False) -> dict[str, Any]:
     """Numbers for the admin dashboard over the last `days` days (status counts and access: now).
     flagged (hardening A2): users with flag_count or more same-video / refused uploads in the last flag_window_min.
-    market (stage M0): only runs (and users) of that market; None = all."""
+    market (stage M0): only runs (and users) of that market; None = all.
+    us_view (step 13, an admin who is not the root): US runs, users outside India."""
     days = max(1, min(days, 365))
+    if us_view:
+        market = "us"
     problems: list[dict[str, str]] = []  # step 9.3: a part that fails is reported, the rest still loads
 
     def rows(part: str, sql: str, **params) -> list[dict]:
         try:
             with require_engine().connect() as conn:
-                return [dict(r._mapping) for r in conn.execute(text(sql), {"days": days, "market": market, **params})]
+                return [dict(r._mapping) for r in conn.execute(text(sql), {"days": days, "market": market,
+                                                                          "us_view": us_view, **params})]
         except Exception as exc:  # noqa: BLE001
             problems.append({"part": part, "error": str(exc).splitlines()[0][:300]})
             return []
@@ -376,6 +425,7 @@ def dashboard(days: int = 30, flag_window_min: int = 60, flag_count: int = 3, ma
                round(avg(extract(epoch FROM finished_at - started_at)) FILTER (WHERE status = 'done')::numeric, 1) AS avg_sec,
                round(max(extract(epoch FROM finished_at - started_at)) FILTER (WHERE status = 'done')::numeric, 1) AS max_sec
         FROM node_runs WHERE started_at > now() - make_interval(days => :days) AND node NOT IN ('upload', 'confirm')
+          AND NOT (node = 'photos' AND run_id IN (SELECT id FROM runs WHERE market = 'us'))
           AND """ + _run_of("run_id") + """
         GROUP BY node""")
     last_errors = rows("last_errors", """
@@ -428,7 +478,8 @@ def dashboard(days: int = 30, flag_window_min: int = 60, flag_count: int = 3, ma
         GROUP BY u.id, u.email HAVING count(*) >= :flag_count ORDER BY n DESC LIMIT 20""",
                    mins=max(1, flag_window_min), flag_count=max(1, flag_count))
     langfuse = os.environ.get("LANGFUSE_HOST", "").strip() or None
-    return {"days": days, "market": market, "runs_per_day": runs_per_day, "steps": steps, "last_errors": last_errors,
+    return {"days": days, "market": None if us_view else market, "runs_per_day": runs_per_day, "steps": steps,
+            "last_errors": last_errors,
             "models": models,
             "tavily": {"queries_this_month": int(tavily), "free_credits": TAVILY_FREE_CREDITS,
                        "note": "approximate: search runs this month x their plan queries (1 credit each, basic)"},
@@ -440,6 +491,15 @@ def dashboard(days: int = 30, flag_window_min: int = 60, flag_count: int = 3, ma
 # --- table browser (stage 6.4, 06-admin.md §6.7): read-only, allow-listed tables, secrets masked ---
 
 SECRET_COLUMNS = {("users", "password_hash"), ("users", "totp_secret"), ("sessions", "key_hash")}
+# Step 13: tables and columns only the root admin sees (India data; price_figures / search_results / prices hold
+# India runs only until they get a currency column, 08-us-db-notes.md; config_versions / audit_log have their pages).
+INDIA_TABLES = {"states", "rto_codes", "photo_results", "prices", "price_figures", "search_results",
+                "config_versions", "audit_log"}
+INDIA_COLUMNS = {("users", "market"), ("runs", "market"), ("prompt_versions", "market"),
+                 ("verify_vehicle", "plate"), ("verify_vehicle", "plate_source"), ("verify_vehicle", "plate_confidence"),
+                 ("verify_vehicle", "odometer_km"), ("verify_findings", "tyre_position"),
+                 ("verify_findings", "tyre_score"), ("confirmed_cars", "plate"), ("confirmed_cars", "city"),
+                 ("confirmed_cars", "odometer_km")}
 PAGE_SIZE = 50
 CELL_CHARS = 400  # long text / JSON cells are cut in the list (full JSON: the run's files in the Runs page)
 
@@ -451,35 +511,49 @@ def _table(name: str) -> Table:
     return table
 
 
-def _market_filter(name: str, table: Table, market: str | None):
+def _market_filter(name: str, table: Table, market: str | None, us_view: bool = False):
     """Stage M0: the WHERE for one market, or None when the table is not split by market (or every market is shown).
-    runs / prompt_versions: their market column; users: pinned or with a run in it; tables with run_id: their run's."""
+    runs / prompt_versions: their market column; users: pinned or with a run in it; tables with run_id: their run's.
+    us_view (step 13): US rows; users outside India; no confirm / photos rows of US runs."""
+    if us_view:
+        market = "us"
     if market is None:
         return None
     cols = table.columns
     if name == "users":
-        return _user_in_market(market)
+        return _user_in_market(market, us_view)
     if "market" in cols:
         return cols["market"] == market
     if "run_id" in cols:
-        return cols["run_id"].in_(select(Run.id).where(Run.market == market))
+        where = cols["run_id"].in_(select(Run.id).where(Run.market == market))
+        if us_view and "node" in cols:
+            where = and_(where, cols["node"].not_in(list(US_HIDDEN_NODES)))
+        return where
     return None
+
+
+def _shown_columns(name: str, table: Table, us_view: bool) -> list:
+    return [c for c in table.columns if not (us_view and (name, c.name) in INDIA_COLUMNS)]
 
 
 def _split_by_market(name: str, table: Table) -> bool:
     return name == "users" or "market" in table.columns or "run_id" in table.columns
 
 
-def list_tables(market: str | None = None) -> list[dict[str, Any]]:
+def list_tables(market: str | None = None, us_view: bool = False) -> list[dict[str, Any]]:
+    """us_view (step 13): no India tables or columns; US rows only."""
     out = []
     with require_engine().connect() as conn:
         for name, t in sorted(Base.metadata.tables.items()):
+            if us_view and name in INDIA_TABLES:
+                continue
             q = select(func.count()).select_from(t)
-            where = _market_filter(name, t, market)
+            where = _market_filter(name, t, market, us_view)
             if where is not None:
                 q = q.where(where)
-            out.append({"name": name, "rows": conn.execute(q).scalar_one(), "columns": [c.name for c in t.columns],
-                        "market_split": _split_by_market(name, t)})
+            out.append({"name": name, "rows": conn.execute(q).scalar_one(),
+                        "columns": [c.name for c in _shown_columns(name, t, us_view)],
+                        "market_split": False if us_view else _split_by_market(name, t)})
     return out
 
 
@@ -496,17 +570,22 @@ def _cell(table: str, column: str, value: Any) -> Any:
 
 
 def table_rows(name: str, page: int = 1, sort: str | None = None, desc: bool = True, search: str | None = None,
-               column: str | None = None, value: str | None = None, market: str | None = None) -> dict[str, Any]:
+               column: str | None = None, value: str | None = None, market: str | None = None,
+               us_view: bool = False) -> dict[str, Any]:
     """One page of a table. sort / column must be real column names (checked); search looks in every text column.
-    market (stage M0): only rows of that market, for tables split by market (others: every row)."""
+    market (stage M0): only rows of that market, for tables split by market (others: every row).
+    us_view (step 13): India tables answer "Unknown table"; India columns are left out (not sortable or searchable)."""
+    if us_view and name in INDIA_TABLES:
+        raise AuthError(404, "not_found", "Unknown table.")
     table = _table(name)
-    cols = {c.name: c for c in table.columns}
-    q = select(table)
-    where = _market_filter(name, table, market)
+    shown = _shown_columns(name, table, us_view)
+    cols = {c.name: c for c in shown}
+    q = select(*shown)
+    where = _market_filter(name, table, market, us_view)
     if where is not None:
         q = q.where(where)
     if search:
-        texts = [c for c in table.columns if isinstance(c.type, (Text, String)) and (name, c.name) not in SECRET_COLUMNS]
+        texts = [c for c in shown if isinstance(c.type, (Text, String)) and (name, c.name) not in SECRET_COLUMNS]
         q = q.where(or_(*[c.ilike(f"%{search}%") for c in texts])) if texts else q.where(false())
     if column:
         if column not in cols or (name, column) in SECRET_COLUMNS:
@@ -522,5 +601,5 @@ def table_rows(name: str, page: int = 1, sort: str | None = None, desc: bool = T
         total = conn.execute(select(func.count()).select_from(q.subquery())).scalar_one()
         rows = conn.execute(q.limit(PAGE_SIZE).offset((page - 1) * PAGE_SIZE)).all()
     return {"table": name, "columns": list(cols), "page": page, "page_size": PAGE_SIZE, "total": total,
-            "market_split": _split_by_market(name, table),
+            "market_split": False if us_view else _split_by_market(name, table),
             "rows": [{k: _cell(name, k, v) for k, v in r._mapping.items()} for r in rows]}

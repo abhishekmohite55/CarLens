@@ -1,7 +1,7 @@
 // Table browser (docs/platform/06-admin.md §6.7): every table read-only; changes go through the other pages.
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../../shared/api";
-import { useMarket, withMarket } from "../market";
+import { useMarket, useRoot, withMarket } from "../market";
 import { Button, td, th, useLoad } from "../ui";
 
 // market_split (stage M0): the table can be filtered by market (market or run_id column, or users)
@@ -18,6 +18,7 @@ function show(value: unknown): string {
 
 export function Tables() {
   const market = useMarket();
+  const root = useRoot();
   const loadList = useCallback(() => api<{ tables: TableInfo[] }>(withMarket("/api/admin/tables", market)), [market]);
   const { data: list, error: listError } = useLoad(loadList);
   const [table, setTable] = useState<string | null>(null);
@@ -78,7 +79,7 @@ export function Tables() {
       <div className="min-w-0 flex-1">
         <h1 className="mb-1 text-xl font-semibold">{table ?? "Tables"}</h1>
         <p className="mb-3 text-xs text-neutral-500">Read-only. Secret columns show •••. Long values are cut.</p>
-        {data && market !== "all" && !data.market_split && (
+        {root && data && market !== "all" && !data.market_split && ( // step 13: root admin only
           <p className="mb-3 text-xs text-amber-400">This table is not split by market: every row is shown.</p>
         )}
         {table && data && (

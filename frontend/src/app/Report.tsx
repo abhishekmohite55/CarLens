@@ -128,7 +128,7 @@ export function ReportBody({ report, runId, flash }: { report: Report; runId: st
           ))}
         </dl>
         {!!v.changed?.length && <p className="text-small mt-3 text-ink-3">Edited by you: {v.changed.map(words).join(", ")}.</p>}
-        {us && <p className="text-small mt-3 text-ink-3">The car comes from its VIN; no number plate is read for US cars.</p>}
+        {us && <p className="text-small mt-3 text-ink-3">The car comes from its VIN.</p>}
         {match?.action === "warn" && (
           <p role="alert" className="text-body mt-3 rounded-input border border-warn-line bg-warn-soft px-4 py-3 text-warn-text">
             The video may not show the car of this VIN{match.reason ? ` (${match.reason})` : ""}. Check the VIN and the video.

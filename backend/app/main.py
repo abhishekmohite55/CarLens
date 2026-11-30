@@ -17,7 +17,8 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
-from .auth import NO_STORE, AuthError, SignedIn, require_admin, require_approved, signed_in_user
+from .auth import (NO_STORE, AuthError, SignedIn, require_admin, require_approved, require_root, sees_india,
+                   signed_in_user)
 from .admin_routes import router as admin_router
 from .auth_routes import router as auth_router
 from .config import get_config
@@ -51,7 +52,7 @@ from .results import FILES as RESULT_FILES, delete_results, load_result
 from .run_index import (FLAGGED_REFUSALS, RunRefused, admission_refusal, busy, busy_refusal, busy_runs, is_run_id,
                         log_upload_event, resume_allowed, close_open_rows, interrupted_nodes, latest_node_result, other_active_run, run_owner,
                         user_runs, run_status, market_off_refusal)
-from .market import US_STATES, market_is_on, resolve_market, state_guess
+from .market import MARKETS, US_HIDDEN_NODES, US_STATES, market_is_on, resolve_market, state_guess
 from .us_start import UsFieldError, check_us_fields
 from .vin.lookup import VinError, found_lookup, lookup_vin
 from .runs import append_event, events_path, failed_at, failure_count, node_result, run_dir
@@ -84,21 +85,34 @@ _APPROVED = [Depends(require_approved)]
 
 
 def run_access(run_id: str, user: SignedIn = Depends(require_approved)) -> SignedIn:
-    """The admin opens every run; a user only their own. Someone else's run answers 404, so ids cannot be probed."""
-    if user.role != "admin":
-        exists, owner = run_owner(run_id)
-        if not exists or owner != user.id:
-            raise AuthError(404, "not_found", "Run not found.")
+    """The root admin opens every run; another admin (step 13) every US run and their own; a user only their own.
+    Someone else's run answers 404, so ids cannot be probed."""
+    if sees_india(user):
+        return user
+    exists, owner = run_owner(run_id)
+    if not exists or (owner != user.id and not (user.role == "admin" and run_market(run_id) == "us")):
+        raise AuthError(404, "not_found", "Run not found.")
     return user
 
 
 def visitor_market(request: Request, user: SignedIn, admin_choice: str | None) -> str:
     """Stage M0 (07-us-market.md §3): the admin's pin on the user, the admin's own switch (admin only), the
-    CloudFront-Viewer-Country header through markets.country_map, markets.default."""
+    CloudFront-Viewer-Country header through markets.country_map, markets.default.
+    Step 13: only the root admin gets the switch, the country header and the default; everyone else is US, unless
+    the root pinned them to a market."""
+    if user.market in MARKETS:
+        return user.market
+    if not sees_india(user):
+        return "us"
     markets = get_config().markets
-    return resolve_market(user_market=user.market, is_admin=user.role == "admin", admin_choice=admin_choice,
+    return resolve_market(user_market=None, is_admin=True, admin_choice=admin_choice,
                           country=request.headers.get("CloudFront-Viewer-Country"),
                           country_map=markets.country_map, default=markets.default)
+
+
+def hidden_nodes(run_id: str) -> frozenset[str]:
+    """Step 13: steps no screen shows for this run (US: confirm, photos)."""
+    return US_HIDDEN_NODES if run_market(run_id) == "us" else frozenset()
 
 
 def refuse_market_off(market: str) -> None:
@@ -138,7 +152,8 @@ _NOT_US = [Depends(refuse_us_run)]
 
 _RUN = [Depends(run_access)]
 _NEW_WORK = [Depends(refuse_new_work)]  # step 9: refused while maintenance is on (deploy)
-_ADMIN_WORK = _ADMIN + _NEW_WORK + [Depends(refuse_run_market_off)]  # every _ADMIN_WORK route has {run_id}
+# every _ADMIN_WORK route has {run_id}; step 13: run_access keeps another admin to US runs
+_ADMIN_WORK = _ADMIN + _RUN + _NEW_WORK + [Depends(refuse_run_market_off)]
 
 
 @app.exception_handler(SettingsError)
@@ -209,11 +224,14 @@ def api_health():
 
 @app.get("/api/config")
 def api_config(request: Request, market: str | None = None, user: SignedIn = Depends(require_approved)):
-    """market (query): the admin's own switch (inspector); ignored for everyone else (stage M0)."""
+    """market (query): the root admin's own switch (inspector); ignored for everyone else (stage M0, step 13).
+    Step 13: everyone but the root sees only their own market (US unless the root pinned them)."""
     cfg = get_config()
+    mine = visitor_market(request, user, market)
+    india = sees_india(user)
     return {
-        "market": visitor_market(request, user, market),  # stage M0
-        "markets_on": cfg.dev.markets_on,
+        "market": mine,  # stage M0
+        "markets_on": cfg.dev.markets_on if india else {mine: market_is_on(cfg.dev.markets_on, mine)},
         "us": {  # stage U1: US first screen (state chips, type-ahead, guess from CloudFront's region header)
             "top_states": cfg.markets.us.top_states,
             "states": [{"code": code, "name": name} for code, name in US_STATES.items()],
@@ -224,7 +242,7 @@ def api_config(request: Request, market: str | None = None, user: SignedIn = Dep
             "max_size_mb": cfg.upload.max_size_mb,
             "max_duration_sec": cfg.upload.max_duration_sec,
         },
-        "nodes": _NODES,
+        "nodes": _NODES if india or mine != "us" else [n for n in _NODES if n["id"] not in US_HIDDEN_NODES],
         "maintenance": maintenance_state()["on"],  # step 9: the app shows "being updated" and keeps uploads closed
         "busy": _server_busy(cfg.access.max_active_runs),  # hardening A2: Home says "busy" before an upload starts
     }
@@ -312,8 +330,12 @@ async def _log_refusal(user_id: int, refused: RunRefused) -> None:
 
 @app.get("/api/runs")
 def api_list_runs(user: SignedIn = Depends(require_approved)):
-    """The signed-in user's runs, newest first (the admin sees every run)."""
-    return {"runs": user_runs(None if user.role == "admin" else user.id)}
+    """The signed-in user's runs, newest first (the root admin sees every run; another admin every US run, step 13)."""
+    if sees_india(user):
+        return {"runs": user_runs(None)}
+    if user.role == "admin":
+        return {"runs": user_runs(None, market="us", or_user=user.id)}
+    return {"runs": user_runs(user.id)}
 
 
 @app.post("/api/uploads/{pending_id}/start", dependencies=_NEW_WORK)
@@ -339,7 +361,8 @@ def api_get_run(run_id: str):
 
     meta = load_result(run_id, "meta.json") or {}
 
-    node_status: dict[str, str] = {n["id"]: "waiting" for n in _NODES}
+    hidden = hidden_nodes(run_id)  # step 13: a US run has no confirm / photos step on any screen
+    node_status: dict[str, str] = {n["id"]: "waiting" for n in _NODES if n["id"] not in hidden}
     ev_path = rd / "events.jsonl"
     if ev_path.exists():
         with open(ev_path, encoding="utf-8") as f:
@@ -353,7 +376,7 @@ def api_get_run(run_id: str):
                     continue
                 node = ev.get("node", "")
                 etype = ev.get("type", "")
-                if node not in node_status:
+                if node not in node_status:  # step 13: hidden steps are not in node_status
                     continue
                 if etype == "node_started" and node_status[node] == "waiting":
                     node_status[node] = "running"
@@ -421,7 +444,7 @@ async def api_run_events(run_id: str, request: Request, after: int = 0):
             t.start()
 
     return StreamingResponse(
-        sse_stream(run_id, resume_point(after, request.headers.get("last-event-id"))),
+        sse_stream(run_id, resume_point(after, request.headers.get("last-event-id")), hidden_nodes(run_id)),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -866,16 +889,16 @@ def api_run_file(run_id: str, path: str):
 @app.get("/inspector")
 def inspector(request: Request):
     user = signed_in_user(request)
-    if user is None or user.role != "admin":
+    if user is None or not sees_india(user):  # step 13: root admin only (raw data of both markets)
         return RedirectResponse("/admin", status_code=303, headers=NO_STORE)
     return FileResponse(_INSPECTOR, headers=NO_STORE)  # never from the browser cache: a signed-out visit must redirect
 
 
-@app.get("/openapi.json", dependencies=_ADMIN)
+@app.get("/openapi.json", dependencies=[Depends(require_root)])  # step 13: root admin only
 def openapi_json():
     return app.openapi()
 
 
-@app.get("/docs", dependencies=_ADMIN)
+@app.get("/docs", dependencies=[Depends(require_root)])
 def docs():
     return get_swagger_ui_html(openapi_url="/openapi.json", title="CarLens API")

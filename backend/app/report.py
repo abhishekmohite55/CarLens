@@ -105,7 +105,7 @@ def build_report(inp: dict) -> dict:
             label = i["for"]
             tyre = next((t for t in findings if t.get("item_id") == label and t.get("tyre")), None)
             if tyre:
-                label = f"{_words(tyre['tyre'].get('position'))} tyre"
+                label = f"{_words(tyre['tyre'].get('position'))} {'tire' if us else 'tyre'}"  # step 13: US spelling
             repairs["items"].append({"for": label, "cost": i["cost"], "up_to": i.get("max"), "note": i.get("note") or i.get("fixed"),
                                      "sources": i.get("sources") or []})
         repairs["total"] = price["repairs"]["total"]
@@ -151,13 +151,14 @@ def build_report(inp: dict) -> dict:
             for d in damage) + ".")
     else:
         summary.append("No damage confirmed.")
+    tires = "Tires" if us else "Tyres"  # step 13: US spelling
     if tyres:
-        summary.append("Tyres: " + "; ".join(
+        summary.append(f"{tires}: " + "; ".join(
             f"{_words(t['position'])} {t['tyre_score'] if t['tyre_score'] is not None else '?'}/10 {t['tread'] or ''}".strip()
             + (" (photo)" if t["from"] == "photo" else "") for t in tyres)
             + (f". Not seen: {', '.join(_words(p) for p in coverage['tyres_not_seen'])}." if coverage["tyres_not_seen"] else "."))
     else:
-        summary.append("Tyres not assessed.")
+        summary.append(f"{tires} not assessed.")
     if no_damage:
         summary.append("Checked, no damage: " + ", ".join(no_damage) + ".")
     if rejected:
@@ -167,7 +168,7 @@ def build_report(inp: dict) -> dict:
         summary += us_out.pop("summary")
         vehicle.update(us_out.pop("vehicle"))
         coverage["odometer"] = us_out["miles"]["text"]
-        coverage["plate"] = vehicle["plate_from"] = "not used (US: car from the VIN)"
+        coverage["plate"] = vehicle["plate_from"] = "not used (car from the VIN)"
     else:
         summary.append(f"Odometer: {_km(confirm['odometer_km']) + ' (' + km_from + ')' if confirm.get('odometer_km') is not None else 'not read'}.")
 

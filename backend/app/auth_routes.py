@@ -80,8 +80,8 @@ def client_ip(header_value: str | None, peer: str | None) -> str:
 
 def _client_ip(request: Request) -> str:
     # On AWS, CloudFront → Caddy → nginx hide the visitor; a CloudFront Function puts the address in a header,
-    # named by auth.client_ip_header (step 8.2). Trusted because Caddy only accepts requests from CloudFront.
-    name = client_ip_header()  # CLIENT_IP_HEADER (Parameter Store) wins over the config (owner 28 Nov)
+    # named by CLIENT_IP_HEADER (step 8.2). Trusted because Caddy only accepts requests from CloudFront.
+    name = client_ip_header()  # step 13: environment only (Parameter Store on AWS)
     return client_ip(request.headers.get(name) if name else None, request.client.host if request.client else None)
 
 

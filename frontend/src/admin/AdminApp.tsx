@@ -44,7 +44,7 @@ export function AdminApp() {
   }
 
   return (
-    <MarketProvider>
+    <MarketProvider root={!!me.root}>
     <div className="min-h-screen bg-page font-admin text-ink">
       <header className="sticky top-0 z-30 bg-page/85 backdrop-blur-md">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 sm:px-6">

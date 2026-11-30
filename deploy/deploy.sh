@@ -31,7 +31,8 @@ while IFS=$'\t' read -r name value; do
     fi
     printf "%s='%s'\n" "${name##*/}" "$value"
 done > "$tmp"
-for need in DATABASE_URL ECR_REGISTRY ORIGIN_HOST ORIGIN_SECRET S3_BUCKET; do
+# step 13: ALLOWED_ORIGINS (no changes accepted without it) and ROOT_ADMIN_EMAIL are environment-only now
+for need in DATABASE_URL ECR_REGISTRY ORIGIN_HOST ORIGIN_SECRET S3_BUCKET ALLOWED_ORIGINS ROOT_ADMIN_EMAIL; do
     grep -q "^$need=" "$tmp" || { echo "/carlens/prod/$need is missing in Parameter Store" >&2; exit 1; }
 done
 echo "TAG='$TAG'" >> "$tmp"

@@ -1,7 +1,7 @@
 // Prompt editor (docs/platform/06-admin.md §6.3): each prompt is versioned; a save applies to runs that start from then on.
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../../shared/api";
-import { MarketTag, useMarket, withMarket, type Market } from "../market";
+import { MarketTag, useMarket, useRoot, withMarket, type Market } from "../market";
 import { Button, when } from "../ui";
 
 // "number" = the prompt's own version (1, 2, 3 ...); "id" = the stored row, used to open or roll back a version
@@ -17,6 +17,7 @@ const promptPath = (market: Market, name: string, rest = "") => `/api/admin/prom
 
 export function Prompts() {
   const view = useMarket();
+  const root = useRoot(); // step 13: only the root admin edits or imports; others read the US prompts
   const [list, setList] = useState<Listed[]>([]);
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [text, setText] = useState("");
@@ -90,16 +91,13 @@ export function Prompts() {
       <div className="mb-6 flex flex-wrap items-center gap-3">
         <h1 className="font-display text-xl sm:text-3xl font-light tracking-tight text-ink">Prompts</h1>
         <span className="ml-auto flex items-center gap-2">
-          {list.some((p) => p.file_differs) && (
-            <span className="text-xs text-amber-400">{list.filter((p) => p.file_differs).length} file(s) changed</span>
-          )}
-          <Button disabled={importing} onClick={() => void importAll()}>{importing ? "Importing…" : "Import all files"}</Button>
+          {root && <Button disabled={importing} onClick={() => void importAll()}>{importing ? "Importing…" : "Import all files"}</Button>}
         </span>
       </div>
       {message && !prompt && <p className="mb-3 text-sm text-neutral-400">{message}</p>}
       {list.length === 0 && !message && (
         <p className="mb-4 text-sm text-neutral-500">
-          {view === "us" ? "No US prompts yet: prompts/us/ is empty (US prompts come in stages U3–U5)." : "No prompts."}
+          {root && view === "us" ? "No US prompts yet: prompts/us/ is empty (US prompts come in stages U3–U5)." : "No prompts."}
         </p>
       )}
       <div className="flex flex-col gap-4 md:flex-row md:gap-6">
@@ -108,7 +106,7 @@ export function Prompts() {
           value={prompt ? key(prompt) : ""}
           onChange={(e) => pick(e.target.value)}
         >
-          {list.map((p) => <option key={key(p)} value={key(p)}>{view === "all" ? `${p.market.toUpperCase()} · ` : ""}{p.name} v{p.number}{p.file_differs ? " • file changed" : ""}</option>)}
+          {list.map((p) => <option key={key(p)} value={key(p)}>{view === "all" ? `${p.market.toUpperCase()} · ` : ""}{p.name} v{p.number}{p.file_differs ? " •" : ""}</option>)}
         </select>
         <ul className="hidden md:block shrink-0 md:w-64 md:space-y-1">
           {list.map((p) => (
@@ -116,29 +114,30 @@ export function Prompts() {
               <button onClick={() => pick(key(p))}
                 className={`w-full whitespace-nowrap rounded px-3 py-1 text-left font-mono text-xs ${prompt && key(prompt) === key(p) ? "bg-neutral-800 text-white" : "text-neutral-400 hover:bg-neutral-900"}`}>
                 {p.name} <span className="text-neutral-600">v{p.number}</span><MarketTag market={p.market} />
-                {p.file_differs && <span className="ml-1.5 text-amber-400" title="The file on the server differs from this version: Import file to use it">● file changed</span>}
+                {p.file_differs && <span className="ml-1.5 text-amber-400" title="The file on the server differs from this version">●</span>}
               </button>
             </li>
           ))}
         </ul>
         {prompt && (
           <div className="min-w-0 flex-1">
-            <p className="mb-2 font-mono text-xs text-neutral-400">prompts/{prompt.market}/{prompt.name} · {prompt.market === "us" ? "US" : "India"}</p>
+            <p className="mb-2 font-mono text-xs text-neutral-400">{root ? `prompts/${prompt.market}/${prompt.name} · ${prompt.market === "us" ? "US" : "India"}` : prompt.name}</p>
             {prompt.placeholders.length > 0 && (
               <p className="mb-2 text-xs text-neutral-500">
                 Placeholders filled in by the pipeline: {prompt.placeholders.map((p) => `{${p}}`).join(", ")}. Write {"{{"} and {"}}"} for literal braces.
               </p>
             )}
-            <textarea value={text} onChange={(e) => setText(e.target.value)} spellCheck={false}
+            <textarea value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} readOnly={!root}
               className="h-[60vh] w-full rounded border border-neutral-700 bg-neutral-900 p-3 font-mono text-sm text-neutral-100" />
-            <div className="mt-2 flex flex-wrap items-center gap-2">
+            {!root && message && <p className="mt-2 text-sm text-neutral-400">{message}</p>}
+            {root && <div className="mt-2 flex flex-wrap items-center gap-2">
               <input className="w-72 max-w-full rounded border border-neutral-700 bg-neutral-900 px-2 py-1 text-sm" placeholder="Note for this version (optional)"
                 value={note} onChange={(e) => setNote(e.target.value)} />
               <Button kind="primary" disabled={!dirty} onClick={save}>Save as new version</Button>
               <Button disabled={!dirty} onClick={() => open(prompt.market, prompt.name)}>Discard</Button>
               <span className="flex-1 text-sm text-neutral-400">{message}</span>
               <Button onClick={importFile}>Import file</Button>
-            </div>
+            </div>}
             {/* Mobile version list */}
             <div className="sm:hidden mt-4 divide-y divide-neutral-900">
               {prompt.versions.map((v, i) => (
@@ -151,7 +150,7 @@ export function Prompts() {
                   {i > 0 && (
                     <span className="flex shrink-0 gap-1">
                       <Button onClick={() => open(prompt.market, prompt.name, v.id)}>View</Button>
-                      <Button onClick={() => rollback(v)}>Roll back</Button>
+                      {root && <Button onClick={() => rollback(v)}>Roll back</Button>}
                     </span>
                   )}
                 </div>
@@ -169,7 +168,7 @@ export function Prompts() {
                     <td className="py-1 pr-4 text-neutral-400">{v.note}</td>
                     <td className="py-1">
                       {i > 0 && (
-                        <span className="flex gap-1"><Button onClick={() => open(prompt.market, prompt.name, v.id)}>View</Button><Button onClick={() => rollback(v)}>Roll back</Button></span>
+                        <span className="flex gap-1"><Button onClick={() => open(prompt.market, prompt.name, v.id)}>View</Button>{root && <Button onClick={() => rollback(v)}>Roll back</Button>}</span>
                       )}
                     </td>
                   </tr>

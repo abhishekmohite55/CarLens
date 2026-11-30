@@ -12,7 +12,7 @@ from psycopg_pool import ConnectionPool
 from sqlalchemy.engine import make_url
 
 from .config import current_market, get_config, pinned_run
-from .market import past_stop, stop_after_for
+from .market import US_HIDDEN_NODES, past_stop, stop_after_for
 from .db import database_url
 from .nodes.locate import run_locate
 from .nodes.frames import run_frames
@@ -26,6 +26,7 @@ from .nodes.pricing import run_pricing
 from .nodes.report import run_report
 from .nodes.vin_details import start_vin_details
 from .runs import TERMINAL, append_event, node_result, read_events
+from .settings_store import run_market
 from .storage import push_run
 
 _checkpointer: PostgresSaver | None = None
@@ -75,6 +76,8 @@ class GraphState(TypedDict):
 def _step(node: str, fn):
     """Run one node; its status is its own done/failed/skipped event (no event = did not finish = failed)."""
     def run(state: GraphState) -> GraphState:
+        if node in US_HIDDEN_NODES and run_market(state["run_id"]) == "us":  # step 13: skipped silently (no event)
+            return {**state, f"{node}_status": "skipped"}
         before = max((e.get("seq", 0) for e in read_events(state["run_id"])), default=0)
         try:
             fn(state["run_id"])

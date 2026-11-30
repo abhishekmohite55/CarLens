@@ -29,7 +29,7 @@ def _fields(problems):
 
 
 def test_config_yaml_passes_the_checks():
-    checked, problems = check_config(_file_data(), NODES, "http://127.0.0.1:8000")
+    checked, problems = check_config(_file_data(), NODES)
     assert problems == [] and checked["upload"]["max_duration_sec"] > 0
 
 
@@ -45,12 +45,6 @@ def test_bad_config_values_are_named():
     _, problems = check_config(data, NODES)
     assert {"dev.stop_after", "models.verify_chain", "models.plan_chain.0.provider", "models.plan_chain.0.model",
             "models.plan_chain.0.timeout_sec", "models.plan_chain.0.temperature", "upload.max_size_mb"} <= _fields(problems)
-
-
-def test_own_origin_must_stay_allowed():
-    data = _file_data()
-    data["auth"]["allowed_origins"] = ["http://localhost:8000"]
-    assert _fields(check_config(data, NODES, "http://127.0.0.1:5173")[1]) == {"auth.allowed_origins"}
 
 
 def test_prompt_placeholders():
@@ -69,14 +63,15 @@ def test_a_models_own_timeout_and_temperature_win():
 
 @pytest.fixture
 def admin(db_engine):
-    from app.auth import SignedIn, hash_password, require_admin
+    from app.auth import SignedIn, hash_password, require_admin, require_root
     from app.main import app
     from app.models import User
     email = f"admin{uuid4().hex[:10]}@runs.test"
     with db_engine.begin() as conn:
         admin_id = conn.execute(insert(User).values(email=email, password_hash=hash_password("x" * 12), role="admin",
                                                     status="approved", tokens=0).returning(User.id)).scalar_one()
-    app.dependency_overrides[require_admin] = lambda: SignedIn(admin_id, email, "admin", "approved", 0)
+    app.dependency_overrides[require_admin] = lambda: SignedIn(admin_id, email, "admin", "approved", 0, root=True)
+    app.dependency_overrides[require_root] = lambda: SignedIn(admin_id, email, "admin", "approved", 0, root=True)  # step 13: the root admin (sees India)
     yield TestClient(app)
     app.dependency_overrides.clear()
 

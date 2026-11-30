@@ -203,9 +203,8 @@ class AuthConfig(BaseModel):
     lockout_minutes: int = 15
     max_signups_per_hour: int = 5
     cookie_secure: bool = False  # true on AWS (https only)
-    allowed_origins: list[str] = ["http://127.0.0.1:8000", "http://localhost:8000", "http://localhost:5173"]
-    client_ip_header: str = ""  # step 8.2: "X-Viewer-IP" on AWS (set by a CloudFront Function); empty = direct address
-    root_admin_email: str = "abhishekmohite55@gmail.com"  # step 12: the only admin who manages admin accounts
+    # Step 13 (owner, 30 Nov): allowed origins, the client-IP header and the root admin's email are not settings any
+    # more (an admin could change them): environment only, see env_origins(), client_ip_header(), root_admin_email().
 
 
 class AccessConfig(BaseModel):
@@ -350,25 +349,28 @@ def _from_version(version_id: int, data: dict) -> AppConfig:
 # into the backend's environment. These are added to / win over the config, so a config save or "Import config.yaml"
 # (laptop values) can never remove the server's own address. On the laptop they are not set: config only. ---
 
+# Step 13 (owner, 30 Nov): these three come only from the environment: Parameter Store /carlens/prod/* on AWS
+# (copied to the server .env by deploy.sh), .env on the laptop. Not in config.yaml or the admin Config page.
+
 def env_origins() -> list[str]:
-    """ALLOWED_ORIGINS (comma-separated), e.g. https://d12akaiorrfbtx.cloudfront.net. Always allowed, on top of
-    auth.allowed_origins."""
+    """ALLOWED_ORIGINS (comma-separated), e.g. https://d12akaiorrfbtx.cloudfront.net or, on the laptop,
+    http://localhost:5173,http://127.0.0.1:8000,http://localhost:8080."""
     return [o.strip().rstrip("/") for o in os.environ.get("ALLOWED_ORIGINS", "").split(",") if o.strip()]
 
 
 def allowed_origins() -> list[str]:
-    """auth.allowed_origins of the config in use plus env_origins()."""
-    return [*get_config().auth.allowed_origins, *env_origins()]
+    """Sites allowed to send changing requests (CSRF check): ALLOWED_ORIGINS. Empty = every change is refused."""
+    return env_origins()
 
 
 def client_ip_header() -> str:
-    """CLIENT_IP_HEADER (e.g. X-Viewer-IP on AWS) wins over auth.client_ip_header when set."""
-    return os.environ.get("CLIENT_IP_HEADER", "").strip() or get_config().auth.client_ip_header
+    """CLIENT_IP_HEADER (X-Viewer-IP on AWS); empty = the direct address (laptop)."""
+    return os.environ.get("CLIENT_IP_HEADER", "").strip()
 
 
 def root_admin_email() -> str:
-    """Step 12: ROOT_ADMIN_EMAIL (Parameter Store) wins over auth.root_admin_email; lowercase."""
-    return (os.environ.get("ROOT_ADMIN_EMAIL", "").strip() or get_config().auth.root_admin_email).strip().lower()
+    """Step 12 / 13: ROOT_ADMIN_EMAIL, lowercase. Empty = nobody is the root admin (everyone sees the US product)."""
+    return os.environ.get("ROOT_ADMIN_EMAIL", "").strip().lower()
 
 
 def get_config() -> AppConfig:

@@ -5,6 +5,7 @@ and the source for "Import from file". A run is pinned to the versions active wh
 """
 from __future__ import annotations
 
+import copy
 import logging
 import string
 import time
@@ -60,7 +61,7 @@ def forget_cache() -> None:
 
 # --- pure checks ---
 
-def check_config(data: Any, nodes: list[str], keep_origin: str | None = None) -> tuple[dict | None, list[dict]]:
+def check_config(data: Any, nodes: list[str]) -> tuple[dict | None, list[dict]]:
     """The checked config as a plain dict (defaults filled in), or the list of problems. Same rules as the file
     (AppConfig) plus a few the types cannot express."""
     try:
@@ -143,9 +144,6 @@ def check_config(data: Any, nodes: list[str], keep_origin: str | None = None) ->
             bad(f"vin.providers.{cfg.vin.provider}.fields", f"needs {', '.join(missing)}")
     if cfg.auth.session_hours <= 0 or cfg.auth.max_failed_logins <= 0 or cfg.auth.lockout_minutes <= 0:
         bad("auth", "session_hours, max_failed_logins and lockout_minutes must be above 0")
-    always = {o.rstrip("/") for o in config_mod.env_origins()}  # Parameter Store: a save can never remove these
-    if keep_origin and keep_origin.rstrip("/") not in {o.rstrip("/") for o in cfg.auth.allowed_origins} | always:
-        bad("auth.allowed_origins", f"must keep {keep_origin} (the address you are using now), or you lock yourself out")
     if cfg.access.default_tokens < 0:
         bad("access.default_tokens", "cannot be below 0")
     return (None, problems) if problems else (cfg.model_dump(), [])
@@ -183,7 +181,7 @@ WHOLE_MAPS = ("country_map",)  # a map the owner edits as a whole: only added wh
 def fill_defaults(data: dict, defaults: dict, depth: int = 2) -> tuple[dict, list[str]]:
     """data with every section / field of defaults it lacks added (two levels: sections and their fields; three for
     DEEPER_SECTIONS; values the owner set are never changed). Returns (new data, names added such as "maintenance" or
-    "auth.client_ip_header")."""
+    "access.max_active_runs")."""
     out, added = dict(data), []
     for key, value in defaults.items():
         if key not in out:
@@ -373,6 +371,17 @@ def _who(conn, user_id: int | None) -> str | None:
     return conn.execute(select(User.email).where(User.id == user_id)).scalar_one_or_none() if user_id else None
 
 
+# Step 13: settings that moved to the environment; older versions in the database still hold them (dropped when shown,
+# and at the next save, since AppConfig no longer has them).
+ENV_ONLY_KEYS = ("allowed_origins", "client_ip_header", "root_admin_email")
+
+
+def without_env_keys(data: Any) -> Any:
+    if not isinstance(data, dict) or not isinstance(data.get("auth"), dict):
+        return data
+    return {**data, "auth": {k: v for k, v in data["auth"].items() if k not in ENV_ONLY_KEYS}}
+
+
 def get_config_version(version_id: int | None = None) -> dict:
     """The newest (or one given) config version with who saved it."""
     active = active_config()
@@ -383,7 +392,46 @@ def get_config_version(version_id: int | None = None) -> dict:
         if row is None:
             raise SettingsError([{"field": "version", "message": "not found"}])
         return {"id": row.id, "active": row.id == active[0], "saved_at": row.created_at.isoformat(),
-                "saved_by": _who(conn, row.created_by), "note": row.note, "data": row.data}
+                "saved_by": _who(conn, row.created_by), "note": row.note, "data": without_env_keys(row.data)}
+
+
+# Step 13 (docs/platform/13-us-only-view.md): config only the root admin sees (the India market), as dotted paths.
+# dev (owner, 30 Nov): the whole section (market on/off switches and per-market stops), root only.
+INDIA_CONFIG_KEYS = ("confirm", "photos", "models.photos_chain", "models.photos_timeout_per_model_sec",
+                     "dev", "markets.default", "markets.country_map", "markets.in")
+
+
+def is_india_key(path: str) -> bool:
+    return any(path == k or path.startswith(k + ".") for k in INDIA_CONFIG_KEYS)
+
+
+def us_only_config(data: Any) -> Any:
+    """A config without the India keys (a copy; the input is not changed)."""
+    if not isinstance(data, dict):
+        return data
+    out = copy.deepcopy(data)
+    for key in INDIA_CONFIG_KEYS:
+        *parents, last = key.split(".")
+        node: Any = out
+        for p in parents:
+            node = node.get(p) if isinstance(node, dict) else None
+        if isinstance(node, dict):
+            node.pop(last, None)
+    return out
+
+
+def us_only_keys(keys: Any) -> Any:
+    """A list of setting paths without the India ones (audit details, notes)."""
+    return [k for k in keys if not (isinstance(k, str) and is_india_key(k))] if isinstance(keys, list) else keys
+
+
+def us_only_note(note: str | None) -> str | None:
+    """A version note without India setting paths ("auto: added markets.in.x, markets.us.y (defaults)")."""
+    prefix, suffix = "auto: added ", " (defaults)"
+    if not note or not note.startswith(prefix) or not note.endswith(suffix):
+        return note
+    keys = us_only_keys(note[len(prefix):-len(suffix)].split(", "))
+    return f"{prefix}{', '.join(keys) if keys else 'settings'}{suffix}"
 
 
 def list_config_versions(limit: int = 100) -> list[dict]:
@@ -394,13 +442,12 @@ def list_config_versions(limit: int = 100) -> list[dict]:
     return [{"id": r.id, "saved_at": r.created_at.isoformat(), "saved_by": r.email, "note": r.note} for r in rows]
 
 
-def save_config(admin_id: int, data: Any, note: str | None, nodes: list[str], keep_origin: str | None = None,
-                action: str = "save_config") -> int:
+def save_config(admin_id: int, data: Any, note: str | None, nodes: list[str], action: str = "save_config") -> int:
     """Check, then save as the next version (active for runs that start from now). paths stay as they are."""
     active = active_config()
     if isinstance(data, dict) and active:
         data = {**data, "paths": active[1].get("paths")}  # read-only: moving run folders under a live app loses runs
-    checked, problems = check_config(data, nodes, keep_origin)
+    checked, problems = check_config(data, nodes)
     if problems:
         raise SettingsError(problems)
     changed = sorted(k for k in checked if not active or checked[k] != active[1].get(k))
@@ -413,17 +460,17 @@ def save_config(admin_id: int, data: Any, note: str | None, nodes: list[str], ke
     return version_id
 
 
-def rollback_config(admin_id: int, version_id: int, nodes: list[str], keep_origin: str | None = None) -> int:
+def rollback_config(admin_id: int, version_id: int, nodes: list[str]) -> int:
     data = config_version(version_id)
     if data is None:
         raise SettingsError([{"field": "version", "message": "not found"}])
-    return save_config(admin_id, data, f"rollback to v{version_id}", nodes, keep_origin, action="rollback_config")
+    return save_config(admin_id, data, f"rollback to v{version_id}", nodes, action="rollback_config")
 
 
-def import_config(admin_id: int, nodes: list[str], keep_origin: str | None = None) -> int:
+def import_config(admin_id: int, nodes: list[str]) -> int:
     with open(config_mod.CONFIG_PATH, encoding="utf-8") as f:
         data = yaml.safe_load(f)
-    return save_config(admin_id, data, "import from config.yaml", nodes, keep_origin, action="import_config")
+    return save_config(admin_id, data, "import from config.yaml", nodes, action="import_config")
 
 
 # --- admin: prompts ---

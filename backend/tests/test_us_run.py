@@ -22,7 +22,7 @@ def env(db_engine, tmp_path, monkeypatch):
     import app.nodes.upload as upload_mod
     import app.runs as runs_mod
     import app.storage as storage_mod
-    from app.auth import SignedIn, require_admin, require_approved
+    from app.auth import SignedIn, require_admin, require_root, require_approved
     from app.models import User, VinLookup
     for mod in (runs_mod, main_mod, upload_mod, storage_mod):
         monkeypatch.setattr(mod, "run_dir", lambda rid: tmp_path / "runs" / rid)
@@ -48,8 +48,9 @@ def env(db_engine, tmp_path, monkeypatch):
         conn.execute(delete(VinLookup).where(VinLookup.vin == HONDA))
         admin_id = conn.execute(insert(User).values(email=f"a{uuid4().hex[:8]}@us.test", role="admin",
                                                     status="approved", tokens=0).returning(User.id)).scalar_one()
-    signed = SignedIn(admin_id, "a@us.test", "admin", "approved", 0)
+    signed = SignedIn(admin_id, "a@us.test", "admin", "approved", 0, root=True)
     main_mod.app.dependency_overrides[require_admin] = lambda: signed
+    main_mod.app.dependency_overrides[require_root] = lambda: signed  # step 13: the root admin (sees India)
     main_mod.app.dependency_overrides[require_approved] = lambda: signed
     yield db_engine, TestClient(main_mod.app), reads
     main_mod.app.dependency_overrides.clear()
@@ -90,7 +91,7 @@ def test_us_run_starts_with_the_vin_car_and_no_confirm_pause(env):
     assert record["car"]["model"] == "Accord" and record["state"] == "California" and record["source"] == "vin"
     assert load_result(run_id, "00_vin/response.json")["car"] == CAR
     assert start_confirm(run_id) is None  # never paused
-    assert any(e["node"] == "confirm" and e["type"] == "node_skipped" for e in read_events(run_id))
+    assert not any(e["node"] == "confirm" for e in read_events(run_id))  # step 13: skipped silently, no event
     refused = client.post(f"/api/runs/{run_id}/confirm", json={"car": {"make": "HONDA", "model": "Accord"}},
                           headers=ORIGIN)
     assert refused.status_code == 409 and refused.json()["error"]["code"] == "not_for_us"
