@@ -4,14 +4,15 @@
 // to runs that start from then on.
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../../shared/api";
-import { useMarket, type Market } from "../market";
+import { useMarket, useRoot, type Market } from "../market";
 import { Button, when } from "../ui";
 import { ChainEditor, EntryFields, type ModelEntry } from "./ChainEditor";
 
 type Data = Record<string, Record<string, unknown>>;
 type Version = { id: number; active: boolean; saved_at: string; saved_by: string | null; note: string | null; data: Data };
+// step 13: read_only = another admin (not the root): the page shows the settings, nothing can be saved
 type Loaded = Version & { options: { stop_after: string[]; stop_after_us: string[]; markets: string[]; providers: string[] };
-  server?: { allowed_origins: string[]; client_ip_header: string } }; // owner 28 Nov: from Parameter Store
+  read_only?: boolean };
 type VersionRow = { id: number; saved_at: string; saved_by: string | null; note: string | null };
 type Problem = { field: string; message: string };
 
@@ -64,7 +65,6 @@ const HINTS: Record<string, string> = {
   "access.max_active_runs": "Runs uploaded or working at once (all users). Above it, users are asked to try again in a few minutes.",
   "access.max_event_streams": "Live run pages open at once (all users).",
   "models.max_calls_in_flight": "Model calls still running at once, also ones past their timeout. More are refused.",
-  "auth.client_ip_header": "Empty on the laptop. On AWS: X-Viewer-IP (the visitor's address, from CloudFront).",
   "maintenance.confirm_grace_min": "During a deploy, runs waiting at confirm may still be confirmed this many minutes.",
   "maintenance.stale_confirm_min": "A run waiting at confirm longer than this many minutes never holds a deploy back.",
   "maintenance.auto_off_min": "Safety net: maintenance switched on longer ago than this counts as off.",
@@ -170,18 +170,12 @@ export function Config() {
   const [versions, setVersions] = useState<VersionRow[] | null>(null);
   const [shown, setShown] = useState(0); // bumped whenever the whole draft is replaced, so list editors start fresh
   const marketView = useMarket(); // stage M0: the header switch picks the Markets tab (All = both tabs)
+  const root = useRoot(); // step 13: only the root admin edits; others read, with no market tabs
   const [marketTab, setMarketTab] = useState<Market>(marketView === "us" ? "us" : "in");
   useEffect(() => { if (marketView !== "all") setMarketTab(marketView); }, [marketView]);
 
   async function load() {
     const data = await api<Loaded>("/api/admin/config");
-    // Parameter Store values the server adds on top of the config: shown under the two auth fields
-    const origins = data.server?.allowed_origins ?? [];
-    HINTS["auth.allowed_origins"] = origins.length
-      ? `Always allowed on this server, from Parameter Store (ALLOWED_ORIGINS): ${origins.join(", ")}. Saving or importing never removes them.`
-      : "Addresses allowed to change data (laptop). On AWS the server's own address comes from Parameter Store ALLOWED_ORIGINS.";
-    if (data.server?.client_ip_header)
-      HINTS["auth.client_ip_header"] = `This server uses ${data.server.client_ip_header} from Parameter Store (CLIENT_IP_HEADER); this field is not used here.`;
     setLoaded(data);
     setDraft(structuredClone(data.data));
     setShown((n) => n + 1);
@@ -197,6 +191,7 @@ export function Config() {
 
   if (!loaded || !draft) return <p className="text-sm text-neutral-500">{message || "Loading…"}</p>;
   const dirty = JSON.stringify(draft) !== JSON.stringify(loaded.data);
+  const readOnly = !root || !!loaded.read_only;
 
   async function run(action: () => Promise<{ version: number }>, done: (version: number) => string) {
     setMessage("");
@@ -219,7 +214,7 @@ export function Config() {
   async function view(id: number) {
     setDraft(structuredClone((await api<Version>(`/api/admin/config/versions/${id}`)).data));
     setShown((n) => n + 1);
-    setMessage(`Showing version ${id} (not saved). Save to make it active, or Discard.`);
+    setMessage(readOnly ? `Showing version ${id}.` : `Showing version ${id} (not saved). Save to make it active, or Discard.`);
   }
 
   const fields = draft[section] ?? {};
@@ -234,14 +229,14 @@ export function Config() {
         </svg>
         <span className="sr-only">View</span>
       </button>
-      <button onClick={() => rollback(id)} title="Roll back to this version"
+      {!readOnly && <button onClick={() => rollback(id)} title="Roll back to this version"
         className="rounded p-1.5 text-neutral-400 transition-colors hover:bg-neutral-800 hover:text-neutral-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent">
         <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M2.5 8a5.5 5.5 0 1 0 1.1-3.3" />
           <polyline points="2.5 2.5 2.5 6 6 6" />
         </svg>
         <span className="sr-only">Roll back</span>
-      </button>
+      </button>}
     </>
   );
 
@@ -284,16 +279,16 @@ export function Config() {
             })}
           </ul>
           <div className="min-w-0 flex-1">
-            {READ_ONLY.includes(section) && <p className="mb-2 text-xs text-neutral-500">Read-only.</p>}
+            {(readOnly || READ_ONLY.includes(section)) && <p className="mb-2 text-xs text-neutral-500">Read-only.</p>}
             {Object.entries(fields).filter(([name]) => section !== "markets" || !MARKET_TABS.some((t) => t.id === name)).map(([name, value]) => (
               <Field key={`${shown}.${section}.${name}`} path={`${section}.${name}`} name={name} value={value}
                 saved={loaded.data[section]?.[name]} options={loaded.options}
-                readOnly={READ_ONLY.includes(section)}
+                readOnly={readOnly || READ_ONLY.includes(section)}
                 onChange={(changed) => setDraft({ ...draft, [section]: { ...draft[section], [name]: changed } })} />
             ))}
             {section === "markets" && (
               <MarketTab draft={draft} saved={loaded.data} tab={marketTab} tabs={MARKET_TABS.filter((t) => marketView === "all" || t.id === marketView)}
-                onTab={setMarketTab} shown={shown} options={loaded.options}
+                onTab={setMarketTab} shown={shown} options={loaded.options} showTabs={root} readOnly={readOnly}
                 onChange={(market, name, changed) => setDraft({ ...draft, markets: { ...draft.markets,
                   [market]: { ...(draft.markets[market] as Record<string, unknown>), [name]: changed } } })} />
             )}
@@ -305,6 +300,12 @@ export function Config() {
               {problems.map((p, i) => <li key={i}><span className="font-mono">{p.field}</span>: {p.message}</li>)}
             </ul>
           )}
+          {readOnly ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="flex-1 text-sm text-neutral-400">{message}</span>
+              {dirty && <Button onClick={() => { setDraft(structuredClone(loaded.data)); setShown((n) => n + 1); setMessage(""); }}>Back to active</Button>}
+            </div>
+          ) : (
           <div className="flex flex-wrap items-center gap-2">
             <input className={`${input} w-72 max-w-full`} placeholder="Note for this version (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
             <Button kind="primary" disabled={!dirty} onClick={save}>Save as new version</Button>
@@ -312,6 +313,7 @@ export function Config() {
             <span className="flex-1 text-sm text-neutral-400">{message}</span>
             <Button onClick={importFile}>Import config.yaml</Button>
           </div>
+          )}
         </div>
       </div>
 
@@ -371,26 +373,26 @@ export function Config() {
 }
 
 /** Stage M0: markets.in / markets.us as tabs; the header switch decides which tabs show (All = both). */
-function MarketTab({ draft, saved, tab, tabs, onTab, shown, options, onChange }: {
+function MarketTab({ draft, saved, tab, tabs, onTab, shown, options, showTabs, readOnly, onChange }: {
   draft: Data; saved: Data; tab: Market; tabs: { id: Market; label: string }[]; onTab: (m: Market) => void; shown: number;
-  options: Loaded["options"]; onChange: (market: Market, name: string, value: unknown) => void;
+  options: Loaded["options"]; showTabs: boolean; readOnly: boolean; onChange: (market: Market, name: string, value: unknown) => void;
 }) {
   const current = tabs.some((t) => t.id === tab) ? tab : tabs[0].id;
   const fields = (draft.markets?.[current] ?? {}) as Record<string, unknown>;
   const savedFields = (saved.markets?.[current] ?? {}) as Record<string, unknown>;
   return (
     <div className="mt-4">
-      <div role="tablist" aria-label="Market settings" className="mb-2 flex gap-1">
+      {showTabs && <div role="tablist" aria-label="Market settings" className="mb-2 flex gap-1">
         {tabs.map((t) => (
           <button key={t.id} role="tab" aria-selected={current === t.id} onClick={() => onTab(t.id)}
             className={`rounded px-3 py-1 font-mono text-sm ${current === t.id ? "bg-neutral-800 text-white" : "text-neutral-400 hover:bg-neutral-900"}`}>
             {t.label}
           </button>
         ))}
-      </div>
+      </div>}
       {Object.entries(fields).map(([name, value]) => (
         <Field key={`${shown}.markets.${current}.${name}`} path={`markets.${current}.${name}`} name={name} value={value}
-          saved={savedFields[name]} options={options} readOnly={false} onChange={(changed) => onChange(current, name, changed)} />
+          saved={savedFields[name]} options={options} readOnly={readOnly} onChange={(changed) => onChange(current, name, changed)} />
       ))}
     </div>
   );

@@ -12,7 +12,7 @@ import string
 import subprocess
 from datetime import datetime
 
-from sqlalchemy import delete, func, insert, select, text, update
+from sqlalchemy import delete, func, insert, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from .config import PROJECT_ROOT
@@ -80,8 +80,8 @@ def busy_refusal() -> RunRefused:
 
 def market_off_refusal(market: str) -> RunRefused:
     """Stage M0: dev.markets_on has this market off (no new runs, fresh runs, resumes or re-runs; no tokens spent)."""
-    label = "US" if market == "us" else "India"
-    return RunRefused(409, "market_off", f"{label} inspections are paused right now. Please come back later.")
+    label = "Inspections" if market == "us" else "India inspections"  # step 13: the US product never names a market
+    return RunRefused(409, "market_off", f"{label} are paused right now. Please come back later.")
 
 
 def resume_allowed(failures: int, free_resumes: int) -> bool:
@@ -211,12 +211,15 @@ def run_owner(run_id: str) -> tuple[bool, int | None]:
     return (row is not None, row.user_id if row else None)
 
 
-def user_runs(user_id: int | None, limit: int = 50) -> list[dict]:
-    """Newest runs of one user (None = every run, for the admin)."""
+def user_runs(user_id: int | None, limit: int = 50, market: str | None = None, or_user: int | None = None) -> list[dict]:
+    """Newest runs of one user (None = every run, for the admin). Step 13: market = only runs of that market, plus
+    the runs of or_user (an admin who is not the root: every US run and their own)."""
     q = select(Run.id, Run.original_filename, Run.status, Run.failed_at, Run.created_at).order_by(
         Run.created_at.desc()).limit(limit)
     if user_id is not None:
         q = q.where(Run.user_id == user_id)
+    if market is not None:
+        q = q.where(or_(Run.market == market, Run.user_id == or_user) if or_user is not None else Run.market == market)
     with require_engine().connect() as conn:
         return [{"run_id": r.id, "file": r.original_filename, "status": r.status, "failed_at": r.failed_at,
                  "created_at": r.created_at.isoformat()} for r in conn.execute(q)]

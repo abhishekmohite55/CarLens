@@ -48,8 +48,17 @@ def parse_event_line(line: str) -> tuple[int, bool]:
         return 0, False
 
 
-def lines_after(lines: list[str], after: int) -> tuple[list[tuple[int, str]], bool]:
-    """The non-empty lines with seq > after, as (seq, line), and whether the last event of all is run_done."""
+def event_node(line: str) -> str | None:
+    """The node of one events.jsonl line, None when unreadable."""
+    try:
+        return json.loads(line).get("node")
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def lines_after(lines: list[str], after: int, hidden: frozenset[str] = frozenset()) -> tuple[list[tuple[int, str]], bool]:
+    """The non-empty lines with seq > after, as (seq, line), and whether the last event of all is run_done.
+    hidden (step 13): events of these nodes are never sent (US runs: confirm, photos from older runs)."""
     out: list[tuple[int, str]] = []
     ended = False
     for raw in lines:
@@ -58,6 +67,8 @@ def lines_after(lines: list[str], after: int) -> tuple[list[tuple[int, str]], bo
             continue
         seq, is_done = parse_event_line(line)
         ended = is_done
+        if hidden and event_node(line) in hidden:
+            continue
         if seq == 0 or seq > after:
             out.append((seq, line))
     return out, ended
@@ -75,7 +86,7 @@ def sse_message(seq: int, line: str) -> str:
     return f"id: {seq}\ndata: {line}\n\n" if seq else f"data: {line}\n\n"
 
 
-async def sse_stream(run_id: str, after: int = 0) -> AsyncGenerator[str, None]:
+async def sse_stream(run_id: str, after: int = 0, hidden: frozenset[str] = frozenset()) -> AsyncGenerator[str, None]:
     _count_stream(+1)
     try:
         evpath = events_path(run_id)
@@ -86,7 +97,7 @@ async def sse_stream(run_id: str, after: int = 0) -> AsyncGenerator[str, None]:
         ended = False
         if evpath.exists():
             content, last_pos = await run_in_threadpool(read_from, evpath, 0)
-            fresh, ended = lines_after(content.decode("utf-8").splitlines(), after)
+            fresh, ended = lines_after(content.decode("utf-8").splitlines(), after, hidden)
             for seq, line in fresh:
                 yield sse_message(seq, line)
         if ended:
@@ -123,7 +134,7 @@ async def sse_stream(run_id: str, after: int = 0) -> AsyncGenerator[str, None]:
                 complete = chunk[: last_nl + 1]
                 last_pos += last_nl + 1
 
-                fresh, ended = lines_after(complete.decode("utf-8").splitlines(), after)
+                fresh, ended = lines_after(complete.decode("utf-8").splitlines(), after, hidden)
                 for seq, line in fresh:
                     yield sse_message(seq, line)
                 if ended:

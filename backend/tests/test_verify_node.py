@@ -19,9 +19,11 @@ def test_verify_409_without_manifest(tmp_path, monkeypatch):
     monkeypatch.setattr(runs_mod, "run_dir", lambda rid: tmp_path / rid)
     monkeypatch.setattr(main_mod, "run_dir", lambda rid: tmp_path / rid)
 
-    from app.auth import SignedIn, require_admin
+    from app.auth import SignedIn, require_admin, require_approved
     from app.main import app
-    app.dependency_overrides[require_admin] = lambda: SignedIn(1, "admin@test", "admin", "approved", 0)
+    root = SignedIn(1, "admin@test", "admin", "approved", 0, root=True)  # step 13: the root admin (sees India)
+    app.dependency_overrides[require_admin] = lambda: root
+    app.dependency_overrides[require_approved] = lambda: root  # step 13: dev re-runs check run access too
     try:
         client = TestClient(app)
         resp = client.post(f"/api/runs/{run_id}/verify")

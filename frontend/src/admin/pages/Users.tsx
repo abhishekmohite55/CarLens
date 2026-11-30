@@ -140,7 +140,7 @@ export function Users() {
             <div className="mt-0.5 text-xs text-neutral-500">
               {u.runs} run{u.runs !== 1 ? "s" : ""} · last {when(u.last_login_at)}
             </div>
-            {u.role !== "admin" && (
+            {u.role !== "admin" && isRoot && ( // step 13: the market pin is the root admin's only
               <div className="mt-2 flex items-center gap-2 text-xs text-neutral-500">
                 market <MarketPin user={u} onSet={(m) => setMarket(u, m)} />
               </div>
@@ -172,7 +172,7 @@ export function Users() {
       <div className="hidden sm:block">
         <table className="w-full">
           <thead>
-            <tr>{["Email", "Sign-in", "Status", "Market", "Tokens", "Runs", "Last sign-in", ""].map((h) => <th key={h} className={th}>{h}</th>)}</tr>
+            <tr>{["Email", "Sign-in", "Status", ...(isRoot ? ["Market"] : []), "Tokens", "Runs", "Last sign-in", ""].map((h) => <th key={h} className={th}>{h}</th>)}</tr>
           </thead>
           <tbody>
             {data?.users.map((u) => (
@@ -180,7 +180,7 @@ export function Users() {
                 <td className={td}>{u.email}<UserTags user={u} />{adminNote(u)}{u.locked && <span className="ml-2 text-xs text-amber-400">locked</span>}</td>
                 <td className={td}>{[u.google && "Google", u.has_password && "password"].filter(Boolean).join(" + ")}</td>
                 <td className={td}><Badge text={u.role === "admin" ? "admin" : u.status} /></td>
-                <td className={td}><MarketPin user={u} onSet={(m) => setMarket(u, m)} /></td>
+                {isRoot && <td className={td}><MarketPin user={u} onSet={(m) => setMarket(u, m)} /></td>}
                 <td className={td}>
                   {u.role === "admin" ? "—" : (
                     <span className="flex items-center gap-1">

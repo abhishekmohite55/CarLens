@@ -159,6 +159,12 @@ def signed_in_user(request: Request) -> SignedIn | None:
                     root=account and row.email.lower() == root_admin_email())
 
 
+def sees_india(user: SignedIn) -> bool:
+    """Step 13 (docs/platform/13-us-only-view.md): only the root admin, 2FA done, sees the India market anywhere
+    (market switch, India runs, tables, config, prompts, inspector). Everyone else sees a US-only product."""
+    return user.root and user.role == "admin"
+
+
 def verify_session(request: Request) -> None:
     """Step 12: the 2FA code was entered: this session's admin account is an admin from now on."""
     key = request.cookies.get(COOKIE)
@@ -207,8 +213,9 @@ def require_admin_account(request: Request) -> SignedIn:
 
 
 def require_root(request: Request) -> SignedIn:
-    """Step 12: the root admin (auth.root_admin_email / ROOT_ADMIN_EMAIL), 2FA done."""
+    """Step 12: the root admin (ROOT_ADMIN_EMAIL), 2FA done. Step 13: also the inspector, API docs and every
+    config / prompt change. The message never names the root (other admins must not learn of it)."""
     user = require_admin(request)
-    if not user.root:
-        raise AuthError(403, "root_only", "Only the root admin manages admin accounts.")
+    if not sees_india(user):
+        raise AuthError(403, "root_only", "This is not available for your account.")
     return user

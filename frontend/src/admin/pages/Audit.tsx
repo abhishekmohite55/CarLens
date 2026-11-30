@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 import { api } from "../../shared/api";
-import { MarketTag, useMarket, withMarket } from "../market";
+import { MarketTag, useMarket, useRoot, withMarket } from "../market";
 import { td, th, useLoad, when } from "../ui";
 
 // market (stage M0): the run / user / prompt the row is about; null = not market-linked (config, deploys)
@@ -8,12 +8,13 @@ type Entry = { id: number; at: string; admin: string | null; action: string; tar
 
 export function Audit() {
   const market = useMarket();
+  const root = useRoot(); // step 13: market notes for the root admin only
   const load = useCallback(() => api<{ entries: Entry[] }>(withMarket("/api/admin/audit", market)), [market]);
   const { data, error } = useLoad(load);
   return (
     <div>
       <h1 className="mb-6 font-display text-xl sm:text-3xl font-light tracking-tight text-ink">Audit log</h1>
-      {market !== "all" && <p className="-mt-4 mb-4 text-xs text-neutral-500">Rows not linked to a market (config, deploys) show under All only.</p>}
+      {root && market !== "all" && <p className="-mt-4 mb-4 text-xs text-neutral-500">Rows not linked to a market (config, deploys) show under All only.</p>}
       {error && <p className="mb-3 text-sm text-red-400">{error}</p>}
       {/* Mobile cards */}
       <div className="sm:hidden space-y-2">

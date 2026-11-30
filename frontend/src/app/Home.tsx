@@ -67,18 +67,19 @@ export function Home() {
   const picker = useRef<HTMLInputElement>(null);
   // US market (07-us-market.md §5, §13): the server says which market this visitor is in; an admin can switch.
   const isAdmin = me?.role === "admin";
+  const isRoot = isAdmin && !!me?.root; // step 13: only the root admin has the market switch and the IN / US tag
   const [market, setMarket] = useState<Market>("in");
   const [marketKnown, setMarketKnown] = useState(false); // the logo's IN / US tag shows once /api/config answered
   const [marketOpen, setMarketOpen] = useState(true);
   const [usConfig, setUsConfig] = useState<UsConfig | null>(null);
   const [usFields, setUsFields] = useState<UsFields | null>(null);
-  const [switchTo, setSwitchTo] = useState<Market | null>(() => (isAdmin ? adminMarket() : null));
+  const [switchTo, setSwitchTo] = useState<Market | null>(() => (isRoot ? adminMarket() : null));
   const us = market === "us";
 
   const loadRuns = useCallback(async () => setRuns((await api<{ runs: RunRow[] }>("/api/runs")).runs), []);
   useEffect(() => {
     api<{ upload: Limits; maintenance?: boolean; market?: Market; markets_on?: Record<string, boolean>; us?: UsConfig }>(
-      `/api/config${isAdmin && switchTo ? `?market=${switchTo}` : ""}`)
+      `/api/config${isRoot && switchTo ? `?market=${switchTo}` : ""}`)
       .then((c) => {
         setLimits(c.upload);
         const m: Market = c.market === "us" ? "us" : "in";
@@ -90,7 +91,7 @@ export function Home() {
       })
       .catch(() => setProblem("Could not load the upload limits."));
     loadRuns().catch(() => setRuns([]));
-  }, [loadRuns, isAdmin, switchTo]);
+  }, [loadRuns, isRoot, switchTo]);
   const pickMarket = (m: Market) => {
     setAdminMarket(m);
     setSwitchTo(m);
@@ -128,7 +129,7 @@ export function Home() {
       return;
     }
     const query = new URLSearchParams();
-    if (isAdmin) query.set("market", market); // the admin's switch; the server ignores it for everyone else
+    if (isRoot) query.set("market", market); // the root admin's switch; the server ignores it for everyone else
     if (us && usFields) {
       query.set("vin", usFields.vin);
       if (usFields.state) query.set("state", usFields.state);
@@ -290,9 +291,9 @@ export function Home() {
       onDragOver={(e) => { e.preventDefault(); if (stage.kind === "ready" && !blocked) setDragging(true); }}
       onDragLeave={(e) => { if (!e.relatedTarget) setDragging(false); }} onDrop={onDrop}>
       <header className="flex items-center justify-between gap-3 px-4 pt-4 sm:px-8 sm:pt-6">
-        <Logo market={marketKnown ? market : undefined} />
+        <Logo market={marketKnown && isRoot ? market : undefined} />
         <div className="flex items-center gap-1 sm:gap-2">
-          {isAdmin && (
+          {isRoot && (
             <span className="flex rounded-full bg-surface p-0.5 shadow-panel" title="Market for your next upload (admin only)">
               {(["in", "us"] as const).map((m) => (
                 <button key={m} onClick={() => pickMarket(m)}

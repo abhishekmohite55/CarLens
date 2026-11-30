@@ -11,6 +11,10 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).parent.parent.parent / ".env")
 os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "")
+# Step 13: allowed origins come only from the environment; tests send Origin http://127.0.0.1:8000 (CI has no .env).
+_TEST_ORIGIN = "http://127.0.0.1:8000"
+if _TEST_ORIGIN not in os.environ.get("ALLOWED_ORIGINS", ""):
+    os.environ["ALLOWED_ORIGINS"] = ",".join(o for o in (os.environ.get("ALLOWED_ORIGINS", ""), _TEST_ORIGIN) if o)
 
 
 @pytest.fixture(scope="session", autouse=True)

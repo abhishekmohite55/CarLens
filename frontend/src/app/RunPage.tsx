@@ -397,7 +397,7 @@ function RunView({ id }: { id: string }) {
   return (
     <div className="min-h-svh bg-canvas text-ink">
       <header className="flex items-center justify-between gap-3 px-4 pt-4 sm:px-8 sm:pt-6">
-        <Logo market={runMarket} />
+        <Logo market={me?.role === "admin" && me.root ? runMarket : undefined /* step 13: tag for the root admin only */} />
         <Link to="/home" className="text-label rounded-full px-4 py-2 text-ink-2 hover:text-ink">My runs</Link>
       </header>
 

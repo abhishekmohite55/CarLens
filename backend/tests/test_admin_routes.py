@@ -25,11 +25,12 @@ def _user(db_engine, role="user", status="pending", tokens=0, password="user pas
 
 @pytest.fixture
 def admin(db_engine, monkeypatch, tmp_path):
-    from app.auth import SignedIn, require_admin
+    from app.auth import SignedIn, require_admin, require_root
     from app.main import app
     import app.admin_routes as routes
     admin_id, email = _user(db_engine, role="admin", status="approved")
-    app.dependency_overrides[require_admin] = lambda: SignedIn(admin_id, email, "admin", "approved", 0)
+    app.dependency_overrides[require_admin] = lambda: SignedIn(admin_id, email, "admin", "approved", 0, root=True)
+    app.dependency_overrides[require_root] = lambda: SignedIn(admin_id, email, "admin", "approved", 0, root=True)  # step 13: the root admin (sees India)
     monkeypatch.setattr(routes, "run_dir", lambda rid: tmp_path / rid)
     monkeypatch.setattr(routes, "forget_run", lambda rid: None)
     yield TestClient(app), admin_id, tmp_path

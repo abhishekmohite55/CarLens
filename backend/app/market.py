@@ -11,6 +11,9 @@ LABELS = {"in": "India", "us": "US"}
 
 # US pipeline steps a stop can name (dev.stop_after_us). "upload" = upload/vin: video + VIN saved, locate never starts.
 US_NODES = ("upload", "vin_details", "locate", "frames", "verify", "plan", "search", "extract", "pricing", "report")
+# Step 13: India-only steps. A US run skips them silently, and no screen shows them for a US run (older runs still
+# have their "skipped" events / rows: these are filtered out).
+US_HIDDEN_NODES = frozenset({"confirm", "photos"})
 
 # Keys that lived in shared sections before stage M0 → their place under markets.in.
 _OLD_KEYS = (

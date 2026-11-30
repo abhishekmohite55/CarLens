@@ -63,15 +63,16 @@ def _login(app, email):
 
 @pytest.fixture
 def admin(db_engine):
-    from app.auth import SignedIn, hash_password, require_admin, require_approved
+    from app.auth import SignedIn, hash_password, require_admin, require_root, require_approved
     from app.main import app
     from app.models import User
     email = f"admin{uuid4().hex[:10]}@market.test"
     with db_engine.begin() as conn:
         admin_id = conn.execute(insert(User).values(email=email, password_hash=hash_password("x" * 12), role="admin",
                                                     status="approved", tokens=0).returning(User.id)).scalar_one()
-    signed = SignedIn(admin_id, email, "admin", "approved", 0)
+    signed = SignedIn(admin_id, email, "admin", "approved", 0, root=True)
     app.dependency_overrides[require_admin] = lambda: signed
+    app.dependency_overrides[require_root] = lambda: signed  # step 13: the root admin (sees India)
     app.dependency_overrides[require_approved] = lambda: signed
     yield TestClient(app)
     app.dependency_overrides.clear()
@@ -116,7 +117,7 @@ def test_users_cannot_pick_a_market(env):
     db_engine, app, _ = env
     _, email = _user(db_engine, tokens=1)
     client = _login(app, email)
-    assert client.get("/api/config?market=us").json()["market"] == "in"  # the switch is the admin's only
+    assert client.get("/api/config?market=in").json()["market"] == "us"  # step 13: no switch; US unless pinned
 
 
 def test_admin_switch_and_run_market(env, admin):

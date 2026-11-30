@@ -52,7 +52,8 @@ def _user_client(db_engine, app, tokens):
     email = f"t{uuid4().hex[:10]}@runs.test"
     with db_engine.begin() as conn:
         conn.execute(insert(User).values(email=email, password_hash=hash_password("user password 1"),
-                                         role="user", status="approved", tokens=tokens))
+                                         role="user", status="approved", tokens=tokens,
+                                         market="in"))  # step 13: unpinned users are US; these tests are India runs
     client = TestClient(app)
     assert client.post("/api/auth/login", json={"email": email, "password": "user password 1"}, headers=ORIGIN).status_code == 200
     return client

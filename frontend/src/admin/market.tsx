@@ -21,19 +21,27 @@ function saved(): MarketView {
   }
 }
 
-const MarketContext = createContext<{ view: MarketView; setView: (v: MarketView) => void }>({ view: "all", setView: () => {} });
+const MarketContext = createContext<{ view: MarketView; setView: (v: MarketView) => void; root: boolean }>(
+  { view: "us", setView: () => {}, root: false });
 
-export function MarketProvider({ children }: { children: ReactNode }) {
+/** Step 13 (docs/platform/13-us-only-view.md): only the root admin has the switch; every other admin is always on
+ * "us", so no market tag, note or control shows anywhere in the admin app. */
+export function MarketProvider({ children, root }: { children: ReactNode; root: boolean }) {
   const [view, setViewState] = useState<MarketView>(saved);
   const setView = (v: MarketView) => {
     setViewState(v);
     try { localStorage.setItem(KEY, v); } catch { /* private mode: not remembered */ }
   };
-  return <MarketContext.Provider value={{ view, setView }}>{children}</MarketContext.Provider>;
+  return <MarketContext.Provider value={{ view: root ? view : "us", setView, root }}>{children}</MarketContext.Provider>;
 }
 
 export function useMarket() {
   return useContext(MarketContext).view;
+}
+
+/** Step 13: true for the root admin only (market switch, market controls, editing config / prompts). */
+export function useRoot() {
+  return useContext(MarketContext).root;
 }
 
 /** "market=us" for a query string, "" for all. */
@@ -50,7 +58,8 @@ export function withMarket(path: string, view: MarketView): string {
 
 /** Header control: All / India / USA. The selected market is filled with its colour (India saffron, US indigo). */
 export function MarketSwitch() {
-  const { view, setView } = useContext(MarketContext);
+  const { view, setView, root } = useContext(MarketContext);
+  if (!root) return null;
   return (
     <span role="group" aria-label="Market shown" className="inline-flex rounded-full bg-card p-1 shadow-card">
       {(["all", "in", "us"] as const).map((v) => (
