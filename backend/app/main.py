@@ -53,7 +53,7 @@ from .run_index import (FLAGGED_REFUSALS, RunRefused, admission_refusal, busy, b
                         log_upload_event, resume_allowed, close_open_rows, interrupted_nodes, latest_node_result, other_active_run, run_owner,
                         user_runs, run_status, market_off_refusal)
 from .market import MARKETS, US_HIDDEN_NODES, US_STATES, market_is_on, resolve_market, state_guess
-from .us_start import UsFieldError, check_us_fields
+from .us_start import UsFieldError, check_trim, check_us_fields
 from .vin.lookup import VinError, found_lookup, lookup_vin
 from .runs import append_event, events_path, failed_at, failure_count, node_result, run_dir
 from .settings_store import SettingsError, repin_run, run_market
@@ -134,7 +134,8 @@ def refuse_us_run(run_id: str) -> None:
 
 def us_upload_start(params, cfg) -> dict | JSONResponse:
     """Stage U2: VIN / state / miles of a US upload (query string, checked before the video is read) and the saved
-    VIN lookup that found the car. The server never takes car values from the browser."""
+    VIN lookup that found the car. The server never takes car values from the browser; D1: only a trim from the
+    lookup's own list."""
     try:
         fields = check_us_fields(params.get("vin"), params.get("state"), params.get("miles"),
                                  miles_min=cfg.markets.us.miles_min, miles_max=cfg.markets.us.miles_max)
@@ -144,6 +145,10 @@ def us_upload_start(params, cfg) -> dict | JSONResponse:
     if lookup is None:
         return JSONResponse(status_code=422, content={"error": {"code": "vin_lookup_missing", "message":
                             "Look up the VIN first and answer Yes on the car, then upload."}})
+    try:  # D1: a VIN that names several trims needs the user's pick, one of them
+        fields["trim"] = check_trim(params.get("trim"), (lookup.get("car") or {}).get("variant"))
+    except UsFieldError as exc:
+        return JSONResponse(status_code=422, content={"error": {"code": exc.code, "message": exc.message}})
     return {"fields": fields, "lookup": lookup}
 
 

@@ -139,6 +139,7 @@ export function Home() {
     if (us && usFields) {
       query.set("vin", usFields.vin);
       if (usFields.state) query.set("state", usFields.state);
+      if (usFields.trim) query.set("trim", usFields.trim);  // D1: one of the VIN's trims
       query.set("miles", String(usFields.miles));
     }
     const qs = query.toString() ? `?${query}` : "";
@@ -250,7 +251,7 @@ export function Home() {
             </p>
           </div>
           <p className="text-small opacity-80">{isAdmin ? "Admin account: no run limit." : `This uses 1 of your ${runsLeft} runs.`}</p>
-          {us && !usFields && <p className="text-small opacity-90">Confirm your car and type its miles above to upload.</p>}
+          {us && !usFields && <p className="text-small opacity-90">Confirm your car, pick its trim if asked, and type its miles above to upload.</p>}
           <div className="flex flex-wrap gap-2">
             <button onClick={() => upload(file)} disabled={us && !usFields} className={onCanvas}>Upload video</button>
             <button onClick={() => setStage({ kind: "ready" })} className={quiet}>Choose another</button>

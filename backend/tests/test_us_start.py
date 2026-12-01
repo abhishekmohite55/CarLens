@@ -8,7 +8,7 @@ import pytest
 
 from app.miles import miles_used, reading_in_miles
 from app.nodes.verify import normalise_us_answer, validate_answer
-from app.us_start import UsFieldError, check_us_fields, confirm_from_vin, parse_miles
+from app.us_start import UsFieldError, check_trim, check_us_fields, confirm_from_vin, parse_miles, trim_options
 
 HONDA = "1HGCM82643A104332"
 
@@ -47,6 +47,23 @@ def test_confirm_from_vin_has_indias_shape():
         assert key in record
     assert record["car"]["model"] == "Accord" and record["state"] == "California" and record["plate"] is None
     assert record["vin"] == HONDA and record["miles_user"] == 48200 and record["source"] == "vin"
+
+
+def test_trim_pick_from_the_vins_list():
+    assert trim_options("LE/SE/XLE/XSE") == ["LE", "SE", "XLE", "XSE"] and trim_options(None) == []
+    assert check_trim("se", "LE/SE/XLE/XSE") == "SE"
+    assert check_trim(None, "Touring") is None and check_trim("anything", None) is None  # one or no trim: nothing to pick
+    for bad in (None, "", "Limited"):
+        with pytest.raises(UsFieldError) as e:
+            check_trim(bad, "LE/SE/XLE/XSE")
+        assert e.value.code == "trim_invalid"
+
+
+def test_confirm_takes_the_picked_trim():
+    car = {"make": "TOYOTA", "model": "Camry", "variant": "LE/SE/XLE/XSE", "year": 2017}
+    record = confirm_from_vin({**_check(), "trim": "SE"}, car, "2026-12-02T10:00:00Z")
+    assert record["car"]["variant"] == "SE" and record["car"]["variant_options"] == ["LE", "SE", "XLE", "XSE"]
+    assert confirm_from_vin(_check(), car, "x")["car"]["variant"] == "LE/SE/XLE/XSE"  # no pick: as the VIN says
 
 
 def test_miles_higher_of_two():

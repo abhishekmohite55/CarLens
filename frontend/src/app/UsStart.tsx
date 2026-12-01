@@ -6,7 +6,7 @@ import { api, ApiError } from "../shared/api";
 import { normaliseVin, parseMiles, vinProblem, type UsConfig } from "./market";
 import { springs, swap } from "./motion";
 
-export type UsFields = { vin: string; state: string; miles: number };
+export type UsFields = { vin: string; state: string; miles: number; trim?: string };
 type Car = { year?: number; make?: string; model?: string; variant?: string; body?: string; engine?: string; fuel?: string; drive?: string };
 type Lookup = { vin: string; car: Car; provider?: string };
 
@@ -56,12 +56,19 @@ export function UsStart({ config, disabled, onReady }: { config: UsConfig; disab
     try { localStorage.setItem(STATE_KEY, state); } catch { /* private mode */ }
   }, [state]);
 
+  // D1 (owner 2 Dec): a VIN that names several trims ("LE/SE/XLE/XSE") needs the user's pick before upload.
+  const trims = (lookup?.car.variant ?? "").split("/").map((t) => t.trim()).filter(Boolean);
+  const [trim, setTrim] = useState("");
+  const trimOk = trims.length < 2 || trims.includes(trim);
+
   useEffect(() => {
-    onReady(confirmed && lookup && lookup.vin === vin && miles !== null && miles > 0 ? { vin, state, miles } : null);
-  }, [confirmed, lookup, vin, state, miles, onReady]);
+    onReady(confirmed && lookup && lookup.vin === vin && trimOk && miles !== null && miles > 0
+      ? { vin, state, miles, ...(trims.length > 1 ? { trim } : {}) } : null);
+  }, [confirmed, lookup, vin, state, miles, trim, trimOk, trims.length, onReady]);
 
   const changeVin = () => {
     setLookup(null);
+    setTrim("");
     setConfirmed(false);
     setVinText("");
     asked.current = "";
@@ -120,8 +127,19 @@ export function UsStart({ config, disabled, onReady }: { config: UsConfig; disab
         {c && lookup?.vin === vin && (
           <motion.div key={lookup.vin} {...swap} transition={springs.settle} className={`${card} space-y-3 px-5 py-4`}>
             <p className="text-small text-ink-3">Is this your car?</p>
-            <p className="text-heading">{carLine}{c.variant ? ` ${c.variant}` : ""}</p>
+            <p className="text-heading">{carLine}{trims.length > 1 ? (trim ? ` ${trim}` : "") : c.variant ? ` ${c.variant}` : ""}</p>
             <p className="text-small text-ink-2">{[c.body, c.engine, c.fuel, c.drive].filter(Boolean).join(" · ")}</p>
+            {trims.length > 1 && (
+              <div className="space-y-1.5">
+                <p className="text-small text-ink-2">The VIN fits several trims. Which one is it?</p>
+                <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Trim">
+                  {trims.map((t) => (
+                    <button key={t} role="radio" aria-checked={trim === t} onClick={() => setTrim(t)}
+                      className={`${chipBase} ${trim === t ? "bg-ink text-canvas" : "bg-canvas text-ink-2 shadow-panel hover:text-ink"}`}>{t}</button>
+                  ))}
+                </div>
+              </div>
+            )}
             {confirmed ? (
               <p className="text-small flex items-center gap-3 text-ok-text">Car confirmed.
                 <button onClick={changeVin} className="text-ink-2 underline underline-offset-4">Change VIN</button></p>
