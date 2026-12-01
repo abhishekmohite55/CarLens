@@ -10,7 +10,7 @@ import { Footer } from "./Footer";
 import { useSession } from "./session";
 import { ThemeToggle } from "./theme";
 import { ACTIVE, checkFile, durationText, sendVideo, sizeText, type Limits, type RunRow } from "./upload";
-import { adminMarket, setAdminMarket, type Market, type UsConfig } from "./market";
+import { adminMarket, money, setAdminMarket, type Market, type UsConfig } from "./market";
 import { UsStart, type UsFields } from "./UsStart";
 import { Logo } from "./MarketTag";
 
@@ -35,6 +35,12 @@ const STATUS: Record<string, { word: string; tone: string }> = {
 function statusWord(run: RunRow) {
   const s = STATUS[run.status] ?? { word: run.status, tone: "text-ink-3" };
   return run.status === "failed" && run.failed_at ? { ...s, word: `Stopped at ${run.failed_at}` } : s;
+}
+
+/** "2017 TOYOTA Camry SE" from the run's car (demo UI U2). */
+function carTitle(run: RunRow) {
+  const c = run.car;
+  return c ? [c.year, c.make, c.model, c.variant].filter(Boolean).join(" ") : "";
 }
 
 function dateText(iso: string) {
@@ -355,12 +361,27 @@ export function Home() {
               return (
                 <li key={run.run_id}>
                   <Link to={`/run/${run.run_id}`}
-                    className="flex items-center justify-between gap-4 rounded-panel bg-surface px-5 py-4 shadow-panel transition-colors hover:bg-top">
-                    <span className="min-w-0">
-                      <span className="text-body block truncate">{run.file}</span>
-                      <span className="text-small text-ink-3">{dateText(run.created_at)}</span>
+                    className="flex items-center gap-4 rounded-panel bg-surface px-3 py-3 shadow-panel transition-colors hover:bg-top sm:px-4">
+                    {run.thumbnail
+                      ? <img src={`/api/runs/${run.run_id}/files/${run.thumbnail}`} alt="" loading="lazy"
+                          className="h-16 w-24 shrink-0 rounded-input object-cover" />
+                      : <span aria-hidden className="flex h-16 w-24 shrink-0 items-center justify-center rounded-input bg-deep text-ink-3">
+                          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M5 16h14l-1.5-5.5A2 2 0 0 0 15.6 9H8.4a2 2 0 0 0-1.9 1.5Z" /><circle cx="8" cy="16.5" r="1.5" /><circle cx="16" cy="16.5" r="1.5" />
+                          </svg>
+                        </span>}
+                    <span className="min-w-0 flex-1">
+                      <span className="text-body block truncate">{carTitle(run) || run.file}</span>
+                      <span className="text-small block truncate text-ink-3">
+                        {[run.state, run.miles != null ? `${run.miles.toLocaleString("en-US")} mi` : null,
+                          run.damages != null ? `${run.damages} ${run.damages === 1 ? "damage" : "damages"}` : null,
+                          dateText(run.created_at)].filter(Boolean).join(" · ")}
+                      </span>
                     </span>
-                    <span className={`text-label shrink-0 ${s.tone}`}>{s.word}</span>
+                    <span className="shrink-0 text-right">
+                      {run.price && <span className="text-label block tabular-nums">{money(run.price.low, run.price.currency)} – {money(run.price.high, run.price.currency)}</span>}
+                      <span className={`text-small ${run.price ? "text-ink-3" : `text-label ${s.tone}`}`}>{s.word}</span>
+                    </span>
                   </Link>
                 </li>
               );

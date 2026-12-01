@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useState, type ReactNode } from "react";
 import { api } from "../../shared/api";
-import { MarketTag, useMarket, withMarket } from "../market";
+import { MarketTag, useMarket, useRoot, withMarket } from "../market";
 import { td, th, useLoad, when } from "../ui";
 import { RunEvents } from "./RunEvents";
 
@@ -176,6 +176,7 @@ function ActionBtn({ onClick, label, children, danger = false, active = false }:
 }
 
 export function Runs() {
+  const root = useRoot();
   const [status, setStatus] = useState("");
   const [open, setOpen] = useState<string | null>(null);
   const [steps, setSteps] = useState<Step[]>([]);
@@ -246,6 +247,7 @@ export function Runs() {
         <h1 className="font-display text-xl sm:text-3xl font-light tracking-tight text-ink">Runs</h1>
         <div className="ml-auto flex items-center gap-2">
           <StatusSelect value={status} onChange={setStatus} />
+          {root && /* step 13: /inspector is root only; other admins were sent back to /admin (fix 2 Dec) */ (
           <a href="/inspector" target="_blank" rel="noreferrer"
             className="flex items-center gap-1.5 rounded-lg bg-neutral-900 px-3 py-1.5 text-sm text-neutral-400 ring-1 ring-neutral-800 transition-colors hover:bg-neutral-800 hover:text-neutral-200">
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -254,6 +256,7 @@ export function Runs() {
             </svg>
             Inspector
           </a>
+          )}
         </div>
       </div>
       {error && <p className="mb-3 text-sm text-red-400">{error}</p>}

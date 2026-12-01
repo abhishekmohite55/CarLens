@@ -1,7 +1,11 @@
 // Upload helpers for Home (stage F4). Limits always come from GET /api/config (CFG-4), never from here.
 
 export type Limits = { allowed_types: string[]; max_size_mb: number; max_duration_sec: number };
-export type RunRow = { run_id: string; file: string; status: string; failed_at: string | null; created_at: string };
+export type RunRow = { run_id: string; file: string; status: string; failed_at: string | null; created_at: string;
+  // demo UI U2 (2 Dec): facts to recognise a run; missing until the run has them
+  car?: { year?: number | null; make?: string | null; model?: string | null; variant?: string | null };
+  state?: string; miles?: number; damages?: number; thumbnail?: string;
+  price?: { low: number; high: number; currency?: string } };
 
 /** Statuses that count as "a run in progress" (backend ACTIVE_STATUSES). */
 export const ACTIVE = ["uploaded", "running", "awaiting_confirm"];

@@ -1,7 +1,7 @@
 // US first screen (docs/backend/07-us-market.md §5): VIN → car card (Yes / Change VIN) → state → miles.
 // The upload is unlocked only after Yes on the car and valid miles; the server uses its saved lookup, never these values.
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { api, ApiError } from "../shared/api";
 import { normaliseVin, parseMiles, vinProblem, type UsConfig } from "./market";
 import { springs, swap } from "./motion";
@@ -68,12 +68,35 @@ export function UsStart({ config, disabled, onReady }: { config: UsConfig; disab
   };
   // The field always shows the chosen state's name (fix 28 Nov: it used to empty itself after a pick).
   const choose = (code: string) => { setState(code); setStateText(code ? name(code) : ""); };
+  // Fix 2 Dec (owner): our own list that gets shorter as you type (the browser list showed all 50 states); only a full
+  // name or a pick from the list chooses a state, so Backspace always works; a 2-letter code is taken when the box loses focus.
+  const [listOpen, setListOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const q = stateText.trim().toLowerCase();
+  const matches = !q || (state && name(state).toLowerCase() === q) ? [] : [
+    ...config.states.filter((s) => s.code.toLowerCase() === q),
+    ...config.states.filter((s) => s.code.toLowerCase() !== q && s.name.toLowerCase().startsWith(q)),
+    ...config.states.filter((s) => !s.name.toLowerCase().startsWith(q) && s.name.toLowerCase().includes(q)),
+  ].slice(0, 8);
   const pickTyped = (text: string) => {
     setStateText(text);
+    setListOpen(true);
+    setActive(0);
     const t = text.trim().toLowerCase();
-    const hit = config.states.find((s) => s.code.toLowerCase() === t || s.name.toLowerCase() === t);
-    if (hit) { setState(hit.code); setStateText(hit.name); }
-    else if (!t) setState("");
+    setState(config.states.find((s) => s.name.toLowerCase() === t)?.code ?? "");
+  };
+  const pickFromList = (code: string) => { choose(code); setListOpen(false); };
+  const codeOnBlur = () => {
+    setListOpen(false);
+    const hit = config.states.find((s) => s.code.toLowerCase() === q);
+    if (hit) choose(hit.code);
+  };
+  const listKeys = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (!listOpen || matches.length === 0) return;
+    if (e.key === "ArrowDown") { e.preventDefault(); setActive((i) => (i + 1) % matches.length); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setActive((i) => (i - 1 + matches.length) % matches.length); }
+    else if (e.key === "Enter") { e.preventDefault(); pickFromList(matches[Math.min(active, matches.length - 1)].code); }
+    else if (e.key === "Escape") setListOpen(false);
   };
   const c = lookup?.car;
   const carLine = c ? [c.year, c.make, c.model].filter(Boolean).join(" ") : "";
@@ -124,9 +147,23 @@ export function UsStart({ config, disabled, onReady }: { config: UsConfig; disab
                     className={`${chipBase} ${state === code ? "bg-ink text-canvas" : "bg-surface text-ink-2 shadow-panel hover:text-ink"}`}>{code}</button>
                 ))}
               </div>
-              <input list="us-states" value={stateText} onChange={(e) => pickTyped(e.target.value)} placeholder="Type a state's name"
-                className={field} autoComplete="off" />
-              <datalist id="us-states">{config.states.map((s) => <option key={s.code} value={s.name} />)}</datalist>
+              <div className="relative">
+                <input value={stateText} onChange={(e) => pickTyped(e.target.value)} onBlur={codeOnBlur} onKeyDown={listKeys}
+                  onFocus={() => setListOpen(true)} placeholder="Type a state's name" className={field} autoComplete="off"
+                  role="combobox" aria-expanded={listOpen && matches.length > 0} aria-controls="us-states" aria-autocomplete="list"
+                  aria-activedescendant={listOpen && matches.length ? `us-state-${matches[Math.min(active, matches.length - 1)].code}` : undefined} />
+                {listOpen && matches.length > 0 && (
+                  <ul id="us-states" role="listbox" className={`${card} absolute inset-x-0 top-full z-20 mt-1 max-h-64 overflow-auto py-1`}>
+                    {matches.map((m, i) => (
+                      <li key={m.code} id={`us-state-${m.code}`} role="option" aria-selected={i === active}
+                        onMouseDown={(e) => { e.preventDefault(); pickFromList(m.code); }} onMouseEnter={() => setActive(i)}
+                        className={`text-body flex cursor-pointer justify-between px-4 py-2 ${i === active ? "bg-top" : ""}`}>
+                        <span>{m.name}</span><span className="text-small text-ink-3">{m.code}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
               <p className="text-small text-ink-3">
                 {state ? <>Prices for <b className="text-ink">{name(state)}</b> and the whole US. <button onClick={() => choose("")}
                   className="underline underline-offset-4">Clear</button></> : "No state: US-wide prices only."}
