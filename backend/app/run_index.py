@@ -221,8 +221,44 @@ def user_runs(user_id: int | None, limit: int = 50, market: str | None = None, o
     if market is not None:
         q = q.where(or_(Run.market == market, Run.user_id == or_user) if or_user is not None else Run.market == market)
     with require_engine().connect() as conn:
-        return [{"run_id": r.id, "file": r.original_filename, "status": r.status, "failed_at": r.failed_at,
+        rows = [{"run_id": r.id, "file": r.original_filename, "status": r.status, "failed_at": r.failed_at,
                  "created_at": r.created_at.isoformat()} for r in conn.execute(q)]
+        saved: dict[tuple[str, str], dict] = {}
+        if rows:  # owner 2 Dec: car, price, damages and a thumbnail so a run can be recognised in My runs
+            for run_id, name, data in conn.execute(select(NodeResult.run_id, NodeResult.name, NodeResult.data).where(
+                    NodeResult.run_id.in_([r["run_id"] for r in rows]),
+                    NodeResult.name.in_(["report.json", "04_confirm.json", "manifest.json"]))):
+                saved[(run_id, name)] = data or {}
+    return [{**r, **run_summary(saved.get((r["run_id"], "report.json")), saved.get((r["run_id"], "04_confirm.json")),
+                                saved.get((r["run_id"], "manifest.json")))} for r in rows]
+
+
+def badge_frame(manifest: dict | None) -> str | None:
+    """Owner 2 Dec: the thumbnail is the sharpest model-badge frame of the run (02_frames/manifest.json)."""
+    best = max((r["sharpest"] for r in (manifest or {}).get("items") or []
+                if "_model_badge_" in str((r.get("sharpest") or {}).get("file"))),
+               key=lambda f: f.get("sharpness") or 0, default=None)
+    return f"02_frames/{best['file']}" if best else None
+
+
+def run_summary(report: dict | None, confirm: dict | None, manifest: dict | None = None) -> dict:
+    """The few facts My runs shows: from the report when there is one, else from confirm. Missing = left out.
+    Thumbnail: the model-badge frame, else the first damage frame."""
+    badge = badge_frame(manifest)
+    if report:
+        v, p = report.get("vehicle") or {}, report.get("price") or {}
+        frame = badge or next((d["frame"] for d in report.get("damage") or [] if d.get("frame")), None)
+        out = {"car": {k: v.get(k) for k in ("year", "make", "model", "variant")}, "state": v.get("state") or v.get("state_code"),
+               "miles": v.get("miles_used"), "damages": len(report.get("damage") or []), "thumbnail": frame}
+        if p.get("status") == "ok":
+            out["price"] = {"low": p.get("low"), "high": p.get("high"), "currency": p.get("currency", "INR")}
+        return {k: x for k, x in out.items() if x is not None}
+    if confirm:
+        car = confirm.get("car") or {}
+        out = {"car": {k: car.get(k) for k in ("year", "make", "model", "variant")}, "state": confirm.get("state"),
+               "miles": confirm.get("miles_user"), "thumbnail": badge}
+        return {k: x for k, x in out.items() if x is not None}
+    return {"thumbnail": badge} if badge else {}
 
 
 def user_run_with_video(user_id: int, sha256: str, market: str = "in") -> str | None:
