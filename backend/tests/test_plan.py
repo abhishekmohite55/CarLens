@@ -1,6 +1,7 @@
 import random
 
-from app.plan import car_problem, check_plan, damage_findings, listing_queries, tyres_not_seen, tyres_to_judge
+from app.plan import (add_replace_queries, car_problem, check_plan, damage_findings, fixed_queries, listing_queries,
+                      tyres_not_seen, tyres_to_judge)
 
 FINDINGS = [
     {"item_id": "L1", "confirmed": True, "action": "none", "severity": None, "issue": "no visible damage"},
@@ -62,3 +63,20 @@ def test_listing_reports_empty_fields_and_car_problem():
     assert empty == ["city"]
     assert car_problem({"make": "Tata", "model": " "}) == "model needed to plan searches"
     assert car_problem({"make": "Tata", "model": "Nexon"}) is None
+
+
+CAMRY = {"year": 2017, "make": "TOYOTA", "model": "Camry", "variant": "SE"}
+
+
+def test_trade_in_templates_are_all_filled():
+    assert fixed_queries(CAMRY, ["{year} {make} {model} {variant} trade in value"]) == ["2017 TOYOTA Camry SE trade in value"]
+    assert fixed_queries({**CAMRY, "variant": None}, ["{year} {make} {model} {variant} trade in value"]) == []
+
+
+def test_one_replacement_query_per_part():
+    parts = [{"part": "front_bumper", "queries": ["front bumper scratch repair cost"]},
+             {"part": "windshield", "queries": ["2017 TOYOTA Camry windshield replacement cost"]}]
+    out = add_replace_queries(parts, CAMRY, "{year} {make} {model} {part} replacement cost")
+    assert out[0]["queries"] == ["front bumper scratch repair cost", "2017 TOYOTA Camry front bumper replacement cost"]
+    assert out[1]["queries"] == ["2017 TOYOTA Camry windshield replacement cost"]  # already there: not twice
+    assert add_replace_queries(parts, CAMRY, "") == parts

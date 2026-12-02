@@ -79,6 +79,24 @@ def market_listing_queries(car: dict, place: dict, templates: list[str], count: 
     return state_q + [q for q in us_q if q not in state_q], groups, sorted(set(empty_s) | set(empty_u))
 
 
+def fixed_queries(car: dict, templates: list[str]) -> list[str]:
+    """D2: every template filled (no random pick); a template with an empty field is skipped."""
+    return listing_queries(car, {}, templates, len(templates), random.Random(0))[0]
+
+
+def add_replace_queries(parts: list[dict], car: dict, template: str) -> list[dict]:
+    """D2 (owner 2 Dec): one replacement-cost query per damaged part, so the report has replacement prices for every
+    damage (the plan model writes repair queries for a repair job). Skipped when it is already there or a field is empty."""
+    if not template:
+        return parts
+    out = []
+    for p in parts:
+        q = fixed_queries({**car, "part": " ".join(str(p.get("part") or "").replace("_", " ").split())}, [template])
+        keep = [x for x in q if " ".join(x.lower().split()) not in {" ".join(y.lower().split()) for y in p.get("queries") or []}]
+        out.append({**p, "queries": [*(p.get("queries") or []), *keep]})
+    return out
+
+
 def build_user_prompt(template: str, confirm: dict, damage: list[dict], tyres: list[dict], queries_per_part: int,
                       extra: dict | None = None) -> str:
     """extra (stage U4, US): more about the car for the plan model (miles used, VIN, vehicle details lines)."""

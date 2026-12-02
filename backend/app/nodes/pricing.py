@@ -8,6 +8,7 @@ from datetime import datetime
 from ..config import get_config, market_config, pinned
 from ..pricing import price_report
 from .. import pricing_us  # owner 28 Nov: the US calculator is separate from India's
+from ..extract import parse_usd
 from ..results import load_result, save_result
 from ..runs import append_event
 
@@ -66,18 +67,19 @@ def _price_us(run_id: str, figs: dict, queries: dict) -> None:
         "used": miles.get("miles_used"), "source": miles.get("source"), "in_price": in_price,
         "note": (f"Listings adjusted to this car's miles at ${us.miles_per_mile:.2f} per mile" if in_price
                  else "Miles are shown, not used in the price")}}
+    # D4 (owner 2 Dec): the dealer offer is the US price; the retail calculation above stays in price.json as a check
+    # for the root's inspector (never in the user's report).
+    tyre_items = [i for i in out["repairs"]["items"] if i["for"] not in {p.get("part") for p in queries.get("parts") or []}]
+    offer = pricing_us.dealer_offer(figs, queries, figs["car"], datetime.now().year, miles.get("miles_used"),
+                                    us.miles_per_mile, us.dealer.model_dump(), tyre_items, parse_usd)
+    out = {**out, "offer": offer}
     save_result(run_id, "09_report/price.json", out)  # currency USD: not written to the shared prices table
     files = ["09_report/price.json"]
-    if out["status"] != "ok":
-        summary = f"US-wide: valuation unavailable: {out['reason']}"
+    if offer["status"] != "ok":
+        summary = f"Dealer offer unavailable: {offer['reason']}"
     else:
-        a = out["after_repairs"]
-        summary = (f"US-wide ${a['median']:,} – ${a['max']:,} after ${out['repairs']['total']:,.0f} repairs "
-                   f"({len(out['listings_used'])} listings)")
-    st = out.get("state")
-    if st:
-        summary += (f"; {st['name']}: ${st['after_repairs']['median']:,} – ${st['after_repairs']['max']:,}"
-                    if st["status"] == "ok" else f"; {st['reason']}")
+        summary = (f"Dealer offer ${offer['low']:,} – ${offer['high']:,} (start: {offer['min']['source'].replace('_', ' ')}"
+                   f", repairs ${offer['deductions']['repair_total']:,.0f})")
     append_event(run_id, "pricing", "node_done", {"summary": summary, "files": files})
 
 

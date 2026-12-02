@@ -14,10 +14,14 @@ export type SearchResults = {
   queries: { query: string; kind?: string; for?: string; error: string | null; results: { title?: string; url: string; content?: string }[] }[];
   totals: { queries: number; results: number; unique_urls: number; failed: number };
 };
-export type Trimmed = { groups: { key: string; label: string; items: { id: string; domain: string; title: string; snippet: string }[] }[] };
+export type Trimmed = { groups: { key: string; label: string; items: { id: string; domain: string; title: string; snippet: string }[] }[];
+  sources?: Record<string, { url: string; title?: string }> };
+/** Labels a kept / rejected figure may carry (classic and labelled extract); the report's market values read them. */
+export type FigureLabels = { group?: string; type?: string; year?: number | string; inr?: number[]; work?: string; match?: string;
+  trim?: string; variant?: string; miles?: number; url?: string };
 export type Figures = {
-  kept: { source: string; price_text: string[]; url?: string }[];
-  rejected: { source: string; price_text: string[]; reason: string }[];
+  kept: ({ source: string; price_text: string[]; url?: string } & FigureLabels)[];
+  rejected: ({ source: string; price_text: string[]; reason: string } & FigureLabels)[];
   outliers: { source: string; price_text: string[]; reason?: string }[];
 };
 

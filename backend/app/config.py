@@ -145,7 +145,7 @@ class ExtractLimits(BaseModel):
 
 class PriceBand(BaseModel):
     min: int  # owner 28 Nov: a cosmetic / minor repair price counts only when its midpoint is in [min, max]
-    max: int
+    max: Optional[int] = None  # D3 (owner 2 Dec): None = no upper limit (US: dealers price repairs high)
 
 
 class MarketConfig(BaseModel):
@@ -162,6 +162,23 @@ class MarketConfig(BaseModel):
     extract_mode: str = "classic"
     light_repair_band: PriceBand = PriceBand(min=500, max=5000)
     moderate_repair_band: Optional[PriceBand] = None  # stage E2: a moderate repair's midpoint must be in it; None = no band
+    light_work_only: bool = True  # owner 28 Nov: light damage takes light work only; US off (D3, owner 2 Dec)
+    # D3 (owner 2 Dec, US): "windows" = text around every amount (junk out, no per-snippet cut, no "$ needed", no cap);
+    # "snippet" = the first max_snippet_chars of each result, results with a currency sign, max_results_per_group
+    extract_trim: str = "snippet"
+    extract_answer: str = "json"  # D3: "rows" = one "|" line per price (shorter answer); "json" = one object per price
+    extract_models: list[ModelEntry] = []  # D3: this market's extract chain; empty = models.extract_chain
+
+
+class DealerConfig(BaseModel):
+    """D4 (owner 1–2 Dec 2026, docs/backend/11-dealer-offer.md): the US dealer offer."""
+    private_party_ratio: float = Field(0.72, gt=0, le=1)  # trade-in ÷ private party (KBB, Camry + CX-5)
+    dealer_retail_ratio: float = Field(0.67, gt=0, le=1)  # trade-in ÷ dealer retail; also for listings
+    gap_pct: float = Field(0.10, ge=0, le=1)  # max at least min + this share of min ...
+    gap_min: int = Field(800, ge=0)  # ... and at least this many $
+    typical_miles_per_year: int = Field(12000, ge=0)  # guide values assume this; moved to the car's miles
+    min_listings: int = Field(3, ge=1)  # listings fallback: at least this many of the car's year
+    repair_outlier: float = Field(3, gt=1)  # a repair top above this x the median top is not the "real highest"
 
 
 class UsMarketConfig(MarketConfig):
@@ -171,8 +188,11 @@ class UsMarketConfig(MarketConfig):
     extract_limits: ExtractLimits = ExtractLimits(listing_min=1000, listing_max=300000)
     tyre_minor_wear_deduction: int = 50
     extract_mode: str = "labels"
-    light_repair_band: PriceBand = PriceBand(min=50, max=400)
-    moderate_repair_band: Optional[PriceBand] = PriceBand(min=150, max=1000)
+    light_repair_band: PriceBand = PriceBand(min=50)  # D3: no upper limit
+    moderate_repair_band: Optional[PriceBand] = PriceBand(min=150)
+    light_work_only: bool = False
+    extract_trim: str = "windows"
+    extract_answer: str = "rows"
     miles_per_mile: float = Field(0.05, ge=0)  # stage E2: $ a listing moves per mile it differs from the car; 0 = off
     min_range_pct: float = Field(0.06, ge=0, le=1)  # stage E2: the price range is at least this share of its middle
     top_states: list[str] = ["CA", "TX", "FL", "NY", "PA", "IL", "OH", "GA", "NC"]
@@ -182,6 +202,11 @@ class UsMarketConfig(MarketConfig):
     vin_mismatch_min_confidence: float = Field(0.8, ge=0, le=1)  # only a mismatch this sure counts
     miles_min: int = Field(1, ge=0)  # stage U2: miles the user may type at upload
     miles_max: int = Field(999_999, ge=1)
+    # D2 (owner 2 Dec): always searched on top of the random listing picks (trade-in values: the dealer offer's start)
+    trade_in_templates: list[str] = []
+    # D2: one replacement query per damaged part ({part} = the plan's part name in words); empty = none
+    part_replace_template: str = ""
+    dealer: DealerConfig = DealerConfig()  # D4: the dealer offer
 
 
 class MarketsConfig(BaseModel):

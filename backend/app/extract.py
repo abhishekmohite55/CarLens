@@ -87,6 +87,8 @@ def render_trimmed(car: str, trimmed: dict) -> str:
             lines.append("(no results with a price)")
         for it in g["items"]:
             lines.append(f"{it['id']} {it['domain']} | {it['title']}")
+            if it.get("url"):  # D3 (windows trim): the URL names the model (kbb.com/toyota/camry/2017)
+                lines.append(f"   URL: {it['url']}")
             lines.append(f"   \"{it['snippet']}\"")
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
@@ -232,3 +234,102 @@ def group_summary(kept: list[dict]) -> dict:
         g["min_inr"] = min(f["inr"][0], g["min_inr"] if g["min_inr"] is not None else f["inr"][0])
         g["max_inr"] = max(f["inr"][-1], g["max_inr"] or 0)
     return out
+
+
+# --- D3 (owner 2 Dec 2026, US): price-window trim. Tested on the 4 US runs with scripts/check_debug_us.py --trim:
+# 0 amounts lost, about the size of the old 800-char cut, which lost about half of the prices. ---
+AMOUNT_RE = re.compile(r"(?:\$|\bUSD\s?)\s?\d[\d,]*(?:\.\d+)?(?:\s?[kK]\b)?|\b\d{1,3}(?:,\d{3})+(?:\.\d+)?\b")
+_DISTANCE_AFTER = re.compile(r"\s*(?:mi\b|miles\b|mile\b|km\b)", re.I)
+_NOISE_BEFORE = re.compile(r"(?:price drop\s*-?|under\s*|save up to\s*|over\s*|-)\s*$", re.I)
+_NOISE_AFTER = re.compile(r"\s*(?:/\s*mo|/\s*month|per month|a month|off\b)", re.I)
+_JUNK = [re.compile(p, re.I) for p in (
+    r"\(\d{3}\)\s?\d{3}-\d{4}", r"\b\d{3}-\d{3}-\d{4}\b",  # phone numbers
+    r"\bImage \d+:\s*", r"\bSee payment\b", r"\b(?:Check|Confirm) Availability\b", r"\bSponsored by\b",
+    r"\bDealer Fees Included\b", r"\bFree shipping\b", r"\bGet it\b", r"\bSort by Relevance\b",
+    r"\bSave your search\b", r"\bView details\b", r"\bShow more\b", r"\[\.\.\.\]", r"#{2,}\s*",
+    r"!\[[^\]]*\]\([^)]*\)",  # markdown images
+    r"(?:\|\s*-{2,}\s*)+\|?", r"(?:-{3,}\s*)+",  # table borders
+)]
+WINDOW_BEFORE, WINDOW_AFTER = 150, 60
+
+
+def clean_text(text: str) -> str:
+    """Junk out (phone numbers, buttons, image captions, table borders), whitespace squashed."""
+    text = " ".join(str(text or "").split())
+    for j in _JUNK:
+        text = j.sub(" ", text)
+    text = re.sub(r"(?:\|\s*){2,}", "| ", text)  # empty table cells
+    return " ".join(text.split())
+
+
+def real_amounts(text: str) -> list[dict]:
+    """Amounts that may be a car / part / tyre price, with or without $: not mileage, monthly payments, "under $X",
+    "save up to $X", "$X off". [{text, value, at}]"""
+    out = []
+    for m in AMOUNT_RE.finditer(text):
+        raw, end = m.group(0), m.end()
+        if _DISTANCE_AFTER.match(text, end) or _NOISE_BEFORE.search(text[max(0, m.start() - 14):m.start()]) \
+                or _NOISE_AFTER.match(text, end):
+            continue
+        v = parse_usd(raw) if ("$" in raw or "usd" in raw.lower()) else round(float(raw.replace(",", "")))
+        if v is not None and v >= 10:
+            out.append({"text": raw, "value": v, "at": m.start()})
+    return out
+
+
+def window_trim(text: str) -> str:
+    """Only the text around each real amount (WINDOW_BEFORE chars before: car, year, trim, miles; WINDOW_AFTER
+    after); overlapping windows joined, repeated pieces once, pieces joined by " … ". Empty = no real amount."""
+    text = clean_text(text)
+    spans: list[list[int]] = []
+    for a in real_amounts(text):
+        lo, hi = max(0, a["at"] - WINDOW_BEFORE), min(len(text), a["at"] + len(a["text"]) + WINDOW_AFTER)
+        if spans and lo <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], hi)
+        else:
+            spans.append([lo, hi])
+    parts: list[str] = []
+    for lo, hi in spans:
+        part = text[lo:hi].strip()
+        if part and part not in parts:
+            parts.append(part)
+    return " … ".join(parts)
+
+
+def trim_windows(search: dict, plan_queries: dict) -> dict:
+    """D3: same shape as trim_results, for markets.<m>.extract_trim "windows": every result with a real amount, the
+    price windows of its text, each URL once per group (first seen), best Tavily score first, no per-group cap. Items
+    also carry their URL (shown to the model: the model of a price is read from its row, the page title and the URL)."""
+    labels = _group_labels(plan_queries or {})
+    order: list[str] = []
+    candidates: dict[str, dict[str, dict]] = {}
+    stats = {"results_in": 0, "dropped_no_price": 0, "dropped_duplicate": 0, "dropped_over_cap": 0, "kept": 0,
+             "chars_in": 0}
+    for q in search.get("queries") or []:
+        key = q.get("kind") if q.get("kind") in ("listing", "new_price") else q.get("for")
+        if key not in candidates:
+            order.append(key)
+            candidates[key] = {}
+        for r in q.get("results") or []:
+            stats["results_in"] += 1
+            stats["chars_in"] += len(r.get("content") or "")
+            window = window_trim(r.get("content") or "")
+            if not window:
+                stats["dropped_no_price"] += 1
+            elif r["url"] in candidates[key]:
+                stats["dropped_duplicate"] += 1
+            else:
+                candidates[key][r["url"]] = {**r, "window": window, **({"query_group": q["group"]} if q.get("group") else {})}
+    groups, sources, n = [], {}, 0
+    for key in order:
+        items = []
+        for r in sorted(candidates[key].values(), key=lambda r: r.get("score") or 0, reverse=True):
+            n += 1
+            sid = f"S{n}"
+            sources[sid] = {"url": r["url"], "title": r.get("title"), "group": key,
+                            **({"query_group": r["query_group"]} if r.get("query_group") else {})}
+            items.append({"id": sid, "domain": domain_of(r["url"]), "url": r["url"],
+                          "title": " ".join(str(r.get("title") or "").split()), "snippet": r["window"]})
+        stats["kept"] += len(items)
+        groups.append({"key": key, "label": labels.get(key, str(key)), "items": items})
+    return {"groups": groups, "sources": sources, "stats": stats}

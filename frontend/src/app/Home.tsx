@@ -341,6 +341,9 @@ export function Home() {
               {limits.allowed_types.join(", ")}, up to {limits.max_size_mb} MB and {durationText(limits.max_duration_sec)}.
             </p>
           )}
+          {us && stage.kind === "ready" && !blocked && (
+            <p className="text-small text-center text-ink-2">Film each tire up close for 2 seconds so its tread can be read.</p>
+          )}
           {!isAdmin && (
             <div className="space-y-2 text-center">
               <RunDots left={runsLeft} />
