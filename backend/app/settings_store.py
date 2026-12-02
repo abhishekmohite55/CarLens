@@ -123,11 +123,16 @@ def check_config(data: Any, nodes: list[str]) -> tuple[dict | None, list[dict]]:
         mc = cfg.markets.of(market)
         if mc.extract_mode not in ("classic", "labels"):
             bad(f"markets.{market}.extract_mode", "must be classic or labels")
-        if not 0 <= mc.light_repair_band.min < mc.light_repair_band.max:
-            bad(f"markets.{market}.light_repair_band", "min must be 0 or more and below max")
+        lb = mc.light_repair_band
+        if not (0 <= lb.min and (lb.max is None or lb.min < lb.max)):
+            bad(f"markets.{market}.light_repair_band", "min must be 0 or more and below max (max empty = no limit)")
         mb = mc.moderate_repair_band
-        if mb is not None and not 0 <= mb.min < mb.max:
-            bad(f"markets.{market}.moderate_repair_band", "min must be 0 or more and below max")
+        if mb is not None and not (0 <= mb.min and (mb.max is None or mb.min < mb.max)):
+            bad(f"markets.{market}.moderate_repair_band", "min must be 0 or more and below max (max empty = no limit)")
+        if mc.extract_trim not in ("snippet", "windows"):
+            bad(f"markets.{market}.extract_trim", "must be snippet or windows")
+        if mc.extract_answer not in ("json", "rows"):
+            bad(f"markets.{market}.extract_answer", "must be json or rows")
     if cfg.markets.us.vin_mismatch_action not in ("stop", "warn"):
         bad("markets.us.vin_mismatch_action", "must be stop or warn")
     from .vin.providers import DETAILS as DETAILS_PROVIDERS, KNOWN as VIN_PROVIDERS  # stage U1, U4

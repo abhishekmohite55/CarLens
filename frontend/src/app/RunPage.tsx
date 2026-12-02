@@ -7,7 +7,7 @@ import { Link, Navigate, useNavigate, useParams } from "react-router";
 import { api } from "../shared/api";
 import { Car3D } from "./Car3D";
 import { ConfirmCard, type ConfirmPayload } from "./ConfirmCard";
-import { PriceCard, ReportBody, type Report } from "./Report";
+import { DamageCosts, MarketValues, PriceCard, ReportBody, type Report } from "./Report";
 import { Footer } from "./Footer";
 import { useSession } from "./session";
 import { SPOTS, VIEWS, type Spot } from "./car";
@@ -315,7 +315,7 @@ function RunView({ id }: { id: string }) {
   const lastDone = [...STEPS].reverse().find((k) => s[k].state === "done");
   if (report) {
     lens = (
-      <Lens scene="price" radius={32} className="w-[min(94vw,40rem)]">
+      <Lens scene="price" radius={28} className="w-[min(94vw,32rem)]">
         <PriceCard report={report} />
       </Lens>
     );
@@ -402,8 +402,9 @@ function RunView({ id }: { id: string }) {
       </header>
 
       {/* The Lens stays pinned while the page scrolls. While confirm waits, the Lens is the card on the right instead. */}
-      {!waiting && (
-        <div className={`${report ? "" : "sticky top-0 bg-canvas/85 backdrop-blur-sm"} relative z-10 flex min-h-20 justify-center px-4 py-4`}>
+      {/* With the report the price card moves down beside the car (demo UI U3). */}
+      {!waiting && !report && (
+        <div className="sticky top-0 relative z-10 flex min-h-20 justify-center bg-canvas/85 px-4 py-4 backdrop-blur-sm">
           {lens}
           {/* Verify: a drop leaves the pill and hangs below it as the loupe; it merges back when the answer comes (Scene 8). */}
           <AnimatePresence>
@@ -420,17 +421,29 @@ function RunView({ id }: { id: string }) {
         <p className="text-small text-center text-warn-text">Connection lost. Reconnecting.</p>
       )}
 
-      <main className={`mx-auto px-4 pb-24 sm:px-8 ${waiting ? "max-w-6xl pt-4 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(22rem,28rem)] lg:items-start lg:gap-10" : "max-w-3xl"}`}>
+      <main className={`mx-auto px-4 pb-24 sm:px-8 ${waiting ? "max-w-6xl pt-4 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(22rem,28rem)] lg:items-start lg:gap-10" : report ? "max-w-6xl" : "max-w-3xl"}`}>
         {/* Confirm: the card sits on the right on wide screens, above the car on phones. No scroll box around it:
             the Lens's shape animation measures wrongly inside one (the card came out stretched and clipped). */}
         {waiting && <aside className="mb-8 min-w-0 lg:order-2 lg:mb-0">{lens}</aside>}
         <div>
         {/* While the web steps run, the car sinks back and dims (Scene 11). */}
-        <div className={`relative transition-all duration-500 ${webStep ? "h-[clamp(10rem,28vw,15rem)] opacity-40" : "h-[clamp(15rem,48vw,26rem)]"}`}>
-          <Car3D className="absolute inset-0 h-full w-full" view={view} pins={pins} unseen={unseen}
-            checking={checking ? spotFor(checking) : flashMoment ? spotFor(flashMoment) : undefined}
-            secondsPerTurn={live ? 24 : 60} onPinClick={report ? pickPin : undefined} />
+        {/* Demo UI U3 (2 Dec): with the report the car glides into a small panel at the top left and the key numbers
+            sit beside it, so the report takes the page. */}
+        <div className={report ? "mt-6 grid items-center gap-6 lg:grid-cols-[18rem_minmax(0,1fr)] lg:gap-8" : ""}>
+          <motion.div layout transition={springs.settle}
+            className={`relative ${report ? "h-52 w-full" : `transition-[height,opacity] duration-500 ${webStep ? "h-[clamp(10rem,28vw,15rem)] opacity-40" : "h-[clamp(15rem,48vw,26rem)]"}`}`}>
+            <Car3D className="absolute inset-0 h-full w-full" view={view} pins={pins} unseen={unseen}
+              checking={checking ? spotFor(checking) : flashMoment ? spotFor(flashMoment) : undefined}
+              secondsPerTurn={live ? 24 : 60} onPinClick={report ? pickPin : undefined} />
+          </motion.div>
+          {report && <div className="flex justify-center lg:justify-start">{lens}</div>}
         </div>
+        {report && (
+          <div className="mt-8 space-y-6">
+            <MarketValues report={report} figures={figures} />
+            <DamageCosts report={report} figures={figures} />
+          </div>
+        )}
 
         <div className={`text-center ${live ? "min-h-24" : ""}`}>
           {current === "frames" && live && <FrameFan turn={checkIndex} />}
@@ -470,7 +483,7 @@ function RunView({ id }: { id: string }) {
           )}
         </div>
 
-        {report && <ReportBody report={report} runId={id} flash={flash} />}
+        {report && <ReportBody report={report} runId={id} flash={flash} figures={figures} trimmed={trimmed} />}
 
         {/* The shelf: facts the pipeline has learned (Scene 8). US: the VIN car, state and miles from the start. */}
         {(us ? usFacts : verdicts) && !report && (
@@ -484,7 +497,7 @@ function RunView({ id }: { id: string }) {
         )}
 
         {/* The diary: one line per finished step; it stays as the run moves on. */}
-        {diary.length > 0 && (
+        {diary.length > 0 && !report && ( /* D5: the report replaces the step diary (it repeated the old price line) */
           <ol className="mt-16 space-y-3 border-l border-line pl-5">
             {diary.map((k) => (
               <motion.li key={k} {...swap} className="text-body text-ink-2">

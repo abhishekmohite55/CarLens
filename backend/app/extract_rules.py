@@ -45,10 +45,19 @@ def _is_tyre(group: str, trimmed: dict) -> bool:
     return str(label).startswith("tyre")
 
 
+def _outside(mid: float, band: tuple[int, int | None]) -> str | None:
+    """"midpoint 2,150 outside 50–400" when mid is outside the band (max None = no upper limit, D3)."""
+    lo, hi = band
+    if mid >= lo and (hi is None or mid <= hi):
+        return None
+    return f"midpoint {round(mid):,} outside {lo:,}–{hi:,}" if hi is not None else f"midpoint {round(mid):,} below {lo:,}"
+
+
 def reject_reason(f: dict, group: str, amounts: list[int], job: dict | None, tyre: bool,
-                  limits: tuple[int, int], band: tuple[int, int],
-                  moderate_band: tuple[int, int] | None = None) -> str | None:
-    """The first rule a labelled figure breaks, or None. amounts: the parsed prices."""
+                  limits: tuple[int, int], band: tuple[int, int | None],
+                  moderate_band: tuple[int, int | None] | None = None, light_work_only: bool = True) -> str | None:
+    """The first rule a labelled figure breaks, or None. amounts: the parsed prices. light_work_only False (US, D3):
+    full repair jobs and labour count for light damage too."""
     if group in CAR_GROUPS:
         if f.get("match") in CAR_REJECT_MATCH:
             return f"match: {f.get('match')}"
@@ -64,26 +73,30 @@ def reject_reason(f: dict, group: str, amounts: list[int], job: dict | None, tyr
     if f.get("car_specific") in PART_REJECT_CAR:
         return "other car"
     severity = str((job or {}).get("severity") or "").lower()
+    mid = sum(amounts) / len(amounts)
     if (job or {}).get("action") == "repair" and severity == "moderate" and moderate_band:  # stage E2
-        mid = sum(amounts) / len(amounts)
-        if not moderate_band[0] <= mid <= moderate_band[1]:
-            return f"midpoint {round(mid):,} outside {moderate_band[0]:,}–{moderate_band[1]:,}"
+        out = _outside(mid, moderate_band)
+        if out:
+            return out
     if (job or {}).get("action") == "repair" and severity in WORK_FOR_SEVERITY:
-        if f.get("work") not in WORK_FOR_SEVERITY[severity]:
+        if light_work_only and f.get("work") not in WORK_FOR_SEVERITY[severity]:
             return f"work {f.get('work')} too much for {severity} damage"
-        mid = sum(amounts) / len(amounts)
-        if not band[0] <= mid <= band[1]:
-            return f"midpoint {round(mid):,} outside {band[0]:,}–{band[1]:,}"
+        out = _outside(mid, band)
+        if out:
+            return out
     return None
 
 
 def check_labelled(figures: list, trimmed: dict, plan_queries: dict | None, limits: tuple[int, int],
-                   band: tuple[int, int], parse: Callable[[str], int | None],
-                   outlier_factor: float, moderate_band: tuple[int, int] | None = None) -> tuple[list[dict], list[dict]]:
-    """(kept, rejected with reason). Group, url and query_group come from the source id, never from the LLM."""
+                   band: tuple[int, int | None], parse: Callable[[str], int | None],
+                   outlier_factor: float, moderate_band: tuple[int, int | None] | None = None,
+                   light_work_only: bool = True) -> tuple[list[dict], list[dict]]:
+    """(kept, rejected with reason). Group, url and query_group come from the source id, never from the LLM.
+    D3: the same price copied twice from one source counts once (the second is rejected as "repeated price")."""
     items = {it["id"]: it for g in trimmed["groups"] for it in g["items"]}
     jobs = _jobs(plan_queries)
     kept, rejected = [], []
+    seen: set[tuple] = set()
     for f in figures or []:
         if not isinstance(f, dict):
             continue
@@ -94,9 +107,9 @@ def check_labelled(figures: list, trimmed: dict, plan_queries: dict | None, limi
         own = {**{k: v for k, v in f.items() if k != "reason"}, "price_text": texts,
                **({"llm_reason": f["reason"]} if f.get("reason") else {})}
 
-        def reject(reason: str) -> None:
-            rejected.append({**own, **({"group": trimmed["sources"][sid]["group"]}
-                                       if sid in trimmed["sources"] else {}), "reason": reason})
+        def reject(reason: str) -> None:  # D4: group and url too (replacement prices come from rejected ones)
+            src = trimmed["sources"].get(sid)
+            rejected.append({**own, **({"group": src["group"], "url": src["url"]} if src else {}), "reason": reason})
 
         if sid not in items:
             reject("unknown source id"); continue
@@ -106,8 +119,12 @@ def check_labelled(figures: list, trimmed: dict, plan_queries: dict | None, limi
         amounts = [parse(t) for t in texts]
         if None in amounts:
             reject("no number in price text"); continue
+        key = (sid, tuple(_squash(t) for t in texts))
+        if key in seen:
+            reject("repeated price"); continue
+        seen.add(key)
         tyre = group not in CAR_GROUPS and _is_tyre(group, trimmed)
-        reason = reject_reason(f, group, amounts, jobs.get(group), tyre, limits, band, moderate_band)
+        reason = reject_reason(f, group, amounts, jobs.get(group), tyre, limits, band, moderate_band, light_work_only)
         if reason:
             reject(reason); continue
         extra = {}
@@ -126,3 +143,36 @@ def check_labelled(figures: list, trimmed: dict, plan_queries: dict | None, limi
         kept.append({**own, **mapped, "group": group, "url": trimmed["sources"][sid]["url"],
                      "inr": sorted(amounts), **extra, **({"query_group": qg} if qg else {})})
     return kept, rejected
+
+
+# --- D3 (owner 2 Dec 2026, US): the compact answer, one "|" line per price, fields in this order (empty = not stated).
+# Tested with scripts/check_extract_v2.py --compact: about a third of the answer text of one JSON object per price. ---
+CAR_COLS = ("year", "make", "model", "trim", "drivetrain", "miles", "type", "match", "condition")
+PART_COLS = ("part", "position", "work", "new_or_repair", "car_specific", "match")
+TYRE_COLS = ("type", "tyre_size", "about")
+
+
+def rows_to_figures(rows: list, trimmed: dict) -> list[dict]:
+    """["S3|$18,995|2019|Mazda|CX-5|Grand Touring||42100|single_listing|same_model_other_year|", ...] → the labelled
+    figures check_labelled reads. The columns follow the source's group (car / part / tyre); a range is "$150;$500".
+    A row with an unknown source id is kept as {source, price_text} (check_labelled rejects it)."""
+    label = {g["key"]: str(g.get("label") or "") for g in trimmed["groups"]}
+    out = []
+    for row in rows or []:
+        cells = [c.strip() for c in str(row).split("|")]
+        sid = cells[0]
+        src = trimmed["sources"].get(sid)
+        f: dict = {"source": sid, "price_text": [p.strip() for p in (cells[1] if len(cells) > 1 else "").split(";") if p.strip()]}
+        if src:
+            group = src["group"]
+            cols = CAR_COLS if group in CAR_GROUPS else TYRE_COLS if label.get(group, "").startswith("tyre") else PART_COLS
+            for k, v in zip(cols, cells[2:]):
+                if v == "":
+                    continue
+                if k in ("year", "miles"):
+                    digits = v.replace(",", "")
+                    f[k] = int(digits) if digits.isdigit() else v
+                else:
+                    f[k] = v
+        out.append(f)
+    return out

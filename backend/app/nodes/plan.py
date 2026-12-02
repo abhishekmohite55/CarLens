@@ -12,7 +12,8 @@ from ..config import get_config, market_config, pinned
 from ..settings_store import load_prompt
 from ..llm.chat import ask_chain
 from ..llm.tracing import langchain_callbacks
-from ..plan import (build_user_prompt, car_problem, check_plan, damage_findings, listing_queries, market_listing_queries,
+from ..plan import (add_replace_queries, build_user_prompt, car_problem, check_plan, damage_findings, fixed_queries,
+                    listing_queries, market_listing_queries,
                     tyres_not_seen, tyres_to_judge)
 from ..photos import apply_photos
 from ..results import load_result, save_result
@@ -58,6 +59,9 @@ def make_plan(confirm: dict, findings: list[dict], emit, callbacks: list, metada
         listing, groups, empty = market_listing_queries(confirm.get("car") or {}, place, market.listing_templates,
                                                         cfg.plan.listing_queries_per_run, market.state_templates_max,
                                                         random.Random(seed))
+        trade_in = [q for q in fixed_queries(confirm.get("car") or {}, market.trade_in_templates) if q not in listing]
+        listing += trade_in  # D2: always searched, US-wide
+        groups.update({q: "us" for q in trade_in})
     else:
         listing, empty = listing_queries(confirm.get("car") or {}, place,
                                          market.listing_templates, cfg.plan.listing_queries_per_run, random.Random(seed))
@@ -91,6 +95,7 @@ def make_plan(confirm: dict, findings: list[dict], emit, callbacks: list, metada
         queries["problems"].append("every plan model failed")
     else:
         plan, problems = check_plan(answer["parsed"], damage, tyres, cfg.plan.queries_per_part)
+        plan["parts"] = add_replace_queries(plan["parts"], confirm.get("car") or {}, getattr(market, "part_replace_template", ""))
         queries.update(plan)
         queries["problems"] += problems
     return {"request": request, "response": response, "queries": queries}

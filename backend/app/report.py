@@ -134,7 +134,22 @@ def build_report(inp: dict) -> dict:
     else:
         price_out = {"status": "unavailable",
                      "reason": (price or {}).get("reason") or "Pricing did not run for this run"}
-    if us:
+    offer = (price or {}).get("offer") if us else None
+    if offer:  # D4/D5 (owner 2 Dec): the dealer offer replaces the retail value; the retail check stays in price.json only
+        price_out = ({"status": "ok", "low": offer["low"], "high": offer["high"], "gap": round(offer["gap"]),
+                      "min_source": offer["min"]["source"], "min_ratio": offer["min"]["ratio"],
+                      "max_source": offer["max"]["source"]} if offer["status"] == "ok"
+                     else {"status": "unavailable", "reason": offer["reason"]})
+        price_out.update({"currency": currency, "scope": "dealer offer", "condition": offer["condition"],
+                          "values": offer["values"], "deductions": offer["deductions"]})
+        def tire_label(item_id: str) -> str:  # "L6" → "front left tire", as the retail block does
+            f = next((t for t in findings if t.get("item_id") == item_id and t.get("tyre")), None)
+            return f"{_words(f['tyre'].get('position'))} tire" if f else _words(item_id)
+        repairs = {"items": [{"for": tire_label(t["for"]), "cost": t["cost"], "note": t.get("note") or t.get("fixed"),
+                              "sources": t.get("sources") or []} for t in offer["deductions"]["tyres"]],
+                   "total": offer["deductions"]["repair_total"],
+                   "cost_unavailable": [_words(x) for x in offer["deductions"]["unpriced"]]}
+    elif us:
         price_out["currency"] = currency  # India's price block keeps its shape (₹ implied)
         price_out["scope"] = "US-wide"
         st = (price or {}).get("state")
@@ -145,14 +160,16 @@ def build_report(inp: dict) -> dict:
                                   {"status": "unavailable", "name": st.get("name"), "reason": st.get("reason")})
 
     summary = []
-    if damage:
+    if damage and not offer:  # D5: the dealer report lists the damage and the miles on their own (no repeats)
         summary.append(f"{len(damage)} damage finding(s): " + "; ".join(
             f"{d['severity'] or ''} {_words(d['issue'])} on {_words(d['part'])}".strip() + (f" ({d['action']})" if d.get("action") not in (None, "none") else "")
             for d in damage) + ".")
-    else:
+    elif not damage:
         summary.append("No damage confirmed.")
     tires = "Tires" if us else "Tyres"  # step 13: US spelling
-    if tyres:
+    if offer:
+        pass  # D5: the dealer report shows the tires in their own section (no repeat in the condition text)
+    elif tyres:
         summary.append(f"{tires}: " + "; ".join(
             f"{_words(t['position'])} {t['tyre_score'] if t['tyre_score'] is not None else '?'}/10 {t['tread'] or ''}".strip()
             + (" (photo)" if t["from"] == "photo" else "") for t in tyres)
@@ -165,7 +182,9 @@ def build_report(inp: dict) -> dict:
         summary.append(f"{len(rejected)} item(s) flagged in the video were not confirmed (e.g. reflections).")
     if us:
         us_out = _us_part(us, confirm)
-        summary += us_out.pop("summary")
+        us_summary = us_out.pop("summary")
+        if not offer:  # D5: miles, VIN match and recalls have their own places in the dealer report
+            summary += us_summary
         vehicle.update(us_out.pop("vehicle"))
         coverage["odometer"] = us_out["miles"]["text"]
         coverage["plate"] = vehicle["plate_from"] = "not used (car from the VIN)"

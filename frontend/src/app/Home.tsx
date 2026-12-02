@@ -139,6 +139,7 @@ export function Home() {
     if (us && usFields) {
       query.set("vin", usFields.vin);
       if (usFields.state) query.set("state", usFields.state);
+      if (usFields.trim) query.set("trim", usFields.trim);  // D1: one of the VIN's trims
       query.set("miles", String(usFields.miles));
     }
     const qs = query.toString() ? `?${query}` : "";
@@ -250,7 +251,7 @@ export function Home() {
             </p>
           </div>
           <p className="text-small opacity-80">{isAdmin ? "Admin account: no run limit." : `This uses 1 of your ${runsLeft} runs.`}</p>
-          {us && !usFields && <p className="text-small opacity-90">Confirm your car and type its miles above to upload.</p>}
+          {us && !usFields && <p className="text-small opacity-90">Confirm your car, pick its trim if asked, and type its miles above to upload.</p>}
           <div className="flex flex-wrap gap-2">
             <button onClick={() => upload(file)} disabled={us && !usFields} className={onCanvas}>Upload video</button>
             <button onClick={() => setStage({ kind: "ready" })} className={quiet}>Choose another</button>
@@ -339,6 +340,9 @@ export function Home() {
             <p className="text-small text-center text-ink-3">
               {limits.allowed_types.join(", ")}, up to {limits.max_size_mb} MB and {durationText(limits.max_duration_sec)}.
             </p>
+          )}
+          {us && stage.kind === "ready" && !blocked && (
+            <p className="text-small text-center text-ink-2">Film each tire up close for 2 seconds so its tread can be read.</p>
           )}
           {!isAdmin && (
             <div className="space-y-2 text-center">

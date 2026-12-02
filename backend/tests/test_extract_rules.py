@@ -9,7 +9,7 @@ import yaml
 
 from app.config import CONFIG_PATH, AppConfig
 from app.extract import parse_inr, parse_usd
-from app.extract_rules import car_text, check_labelled
+from app.extract_rules import car_text, check_labelled, rows_to_figures
 from app.settings_store import check_config
 
 NODES = ["locate", "frames", "verify", "confirm", "photos", "plan", "search", "extract", "pricing", "report"]
@@ -142,7 +142,10 @@ def test_config_modes_and_bands():
     cfg = AppConfig(**_file_data())
     assert cfg.markets.in_.extract_mode == "classic" and cfg.markets.us.extract_mode == "labels"
     assert (cfg.markets.in_.light_repair_band.min, cfg.markets.in_.light_repair_band.max) == IN_BAND
-    assert (cfg.markets.us.light_repair_band.min, cfg.markets.us.light_repair_band.max) == US_BAND
+    assert (cfg.markets.us.light_repair_band.min, cfg.markets.us.light_repair_band.max) == (50, None)  # D3: no max
+    assert cfg.markets.us.light_work_only is False and cfg.markets.in_.light_work_only is True
+    assert (cfg.markets.us.extract_trim, cfg.markets.us.extract_answer) == ("windows", "rows")
+    assert (cfg.markets.in_.extract_trim, cfg.markets.in_.extract_answer) == ("snippet", "json")  # India untouched
 
 
 def test_bad_mode_and_band_are_refused():
@@ -151,3 +154,43 @@ def test_bad_mode_and_band_are_refused():
     data["markets"]["us"]["light_repair_band"] = {"min": 400, "max": 50}
     fields = {p["field"] for p in check_config(data, NODES)[1]}
     assert {"markets.in.extract_mode", "markets.us.light_repair_band"} <= fields
+
+
+# --- D3 (owner 2 Dec): US keeps full repair jobs / labour for light damage, no upper band, repeated prices once ---
+
+def test_us_rules_no_light_work_rule_no_upper_band():
+    kept, rejected = check_labelled(FIGURES, TRIMMED, PLAN, US_LIMITS, (50, None), parse_usd, 3, (150, None), False)
+    k = {(f["source"], f["price_text"][0]) for f in kept}
+    assert ("S3", "$300") in k and ("S4", "$1000") in k  # repaint on a cosmetic scratch; $1,000–3,300 shop price
+    r = {(f["source"], f["price_text"][0]): f for f in rejected}
+    assert r[("S3", "$1500")]["reason"] == "match: other_work" and r[("S3", "$1500")]["url"] == "u3"  # url for D4
+
+
+def test_band_without_max_still_has_a_floor():
+    figs = [_car("S4", "$40", work="repaint", car_specific="generic", match="exact")]
+    trimmed = {**TRIMMED, "groups": [{**g, "items": [{**i, "snippet": i["snippet"] + " touch up $40"} for i in g["items"]]}
+                                     for g in TRIMMED["groups"]]}
+    _, rejected = check_labelled(figs, trimmed, PLAN, US_LIMITS, (50, None), parse_usd, 3, None, False)
+    assert rejected[0]["reason"] == "midpoint 40 below 50"
+
+
+def test_repeated_price_counts_once():
+    twice = [_car("S4", ["$150", "$400"], work="repaint", car_specific="generic", match="exact")] * 2
+    kept, rejected = check_labelled(twice, TRIMMED, PLAN, US_LIMITS, (50, None), parse_usd, 3, None, False)
+    assert len(kept) == 1 and [f["reason"] for f in rejected] == ["repeated price"]
+
+
+def test_rows_answer_becomes_labelled_figures():
+    rows = ["S2|$16,810|2020|Mazda|CX-5|Touring|||trade_in|exact|good",
+            "S2|$18,415|2019|Mazda|CX-5|Touring||75,099|single_listing|same_model_other_year|",
+            "S3|$75;$150|bumper|front|buffing|repair|generic|exact",
+            "S6|$189.99|tyre_price|225/55R19|this_item",
+            "S9|$1"]
+    figs = rows_to_figures(rows, TRIMMED)
+    assert figs[0] == {"source": "S2", "price_text": ["$16,810"], "year": 2020, "make": "Mazda", "model": "CX-5",
+                       "trim": "Touring", "type": "trade_in", "match": "exact", "condition": "good"}
+    assert figs[1]["miles"] == 75099 and "condition" not in figs[1]
+    assert figs[2] == {"source": "S3", "price_text": ["$75", "$150"], "part": "bumper", "position": "front",
+                       "work": "buffing", "new_or_repair": "repair", "car_specific": "generic", "match": "exact"}
+    assert figs[3]["type"] == "tyre_price" and figs[3]["about"] == "this_item"
+    assert figs[4] == {"source": "S9", "price_text": ["$1"]}  # unknown source: check_labelled rejects it

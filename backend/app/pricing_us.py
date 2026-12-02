@@ -206,3 +206,163 @@ def two_prices(figures: list[dict], queries: dict, car: dict, current_year: int,
     reason = f"Not enough listings in {state}" if st.get("listings_short") else f"{state} price unavailable: {st['reason']}"
     return {**out, "state": {"status": "unavailable", "name": state, "reason": reason, "detail": st.get("reason"),
                              "listings_used": st.get("listings_used") or []}}
+
+
+# --- D4 (owner 1–2 Dec 2026, docs/backend/11-dealer-offer.md): the dealer offer. Pure. ---
+# min = trade-in (else private party × ratio, dealer retail × ratio, ≥ min_listings same-year listings × ratio)
+#       − the median repair of every damaged part − tyres;
+# max = the first of private party, dealer retail, listings that is above min + highest repairs + gap, minus the
+#       highest repairs and tyres; else min + gap. gap = max(gap_min, gap_pct × min). Guide values are moved to the
+#       car's miles (typical_miles_per_year); condition "good", "fair" when verify found moderate or worse damage.
+
+KINDS = {"trade_in": ("listing", "trade_in"), "private_party": ("listing", "private_party"),
+         "dealer_retail": ("listing", "dealer_retail"), "average": ("listing", "average"),
+         "listings": ("listing", "single_listing"), "msrp": ("new_price", "msrp")}
+GUIDES = ("trade_in", "private_party", "dealer_retail", "average")
+CONDITION_WORDS = {"outstanding": "excellent", "clean": "good", "average": "fair", "rough": "poor", "very good": "very_good"}
+REPLACE_WORK = ("new_part", "used_part")
+REPAIR_WORK = ("buffing", "touch_up", "scratch_repair", "dent_repair", "repaint", "chip_repair", "full_repair_job", "labour")
+OFF_MATCH = ("other_part", "other_position", "not_a_price")
+HEAVY = ("moderate", "severe")
+
+
+def _median(values: list[float]) -> float:
+    return median(values)
+
+
+def _condition(f: dict) -> str | None:
+    c = str(f.get("condition") or "").strip().lower().replace("-", " ")
+    return CONDITION_WORDS.get(c, c.replace(" ", "_")) if c else None
+
+
+def market_values(kept: list[dict], car: dict, current_year: int, car_miles: float | None, per_mile: float,
+                  typical_per_year: int, wanted_condition: str) -> dict:
+    """Every value of the car's own year by kind (exact trim first, else every trim), miles-moved, with its source.
+    {kind: {"n", "low", "high", "median", "rows": [{value, price, trim, miles, condition, url}]}} (kinds with values)."""
+    year = car.get("year")
+    age = max(1, current_year - int(year)) if str(year or "").isdigit() else 1
+    typical = typical_per_year * age
+    out: dict[str, dict] = {}
+    for kind, (group, ftype) in KINDS.items():
+        rows = [f for f in kept if f.get("group") == group and f.get("type") == ftype and str(f.get("year")) == str(year)]
+        if any(f.get("match") == "exact" for f in rows):
+            rows = [f for f in rows if f.get("match") == "exact"]
+        if kind in GUIDES and any(_condition(f) == wanted_condition for f in rows):
+            rows = [f for f in rows if _condition(f) in (wanted_condition, None)]
+        seen, items = set(), []
+        for f in rows:
+            price = mid(f)
+            key = (round(price), f.get("url"), f.get("variant") or f.get("trim"), _condition(f))
+            if key in seen:
+                continue
+            seen.add(key)
+            adj = 0.0
+            if per_mile and car_miles:
+                if kind in GUIDES:
+                    adj = (typical - car_miles) * per_mile
+                elif kind == "listings" and isinstance(f.get("miles"), (int, float)):
+                    adj = (f["miles"] - car_miles) * per_mile
+                adj = max(adj, -price / 2)
+            items.append({"value": price + adj, "price": price, "miles_adjust": round(adj),
+                          "trim": f.get("variant") or f.get("trim"), "miles": f.get("miles"),
+                          "condition": _condition(f), "url": f.get("url")})
+        if items:
+            v = [i["value"] for i in items]
+            out[kind] = {"n": len(v), "low": min(v), "high": max(v), "median": _median(v),
+                         "rows": sorted(items, key=lambda i: i["value"])}
+    return out
+
+
+def _amounts(f: dict, parse) -> list[int]:
+    if f.get("inr"):
+        return list(f["inr"])
+    texts = f.get("price_text") or []
+    texts = [texts] if isinstance(texts, str) else texts
+    return [a for a in (parse(t) for t in texts) if a is not None]
+
+
+def part_costs(figures: dict, queries: dict, parse, outlier: float) -> list[dict]:
+    """Per damaged part: repair (median of the repair prices found) and its real highest (tops of each price, open-ended
+    and > outlier × median top left out, capped at the median replacement), replacement (median and highest), and every
+    price behind them. Read from kept and rejected figures of the part's group (repeated prices once)."""
+    all_figs = (figures.get("kept") or []) + (figures.get("rejected") or [])
+    out = []
+    for job in queries.get("parts") or []:
+        part = job.get("part")
+        repair, replace, seen = [], [], set()
+        for f in all_figs:
+            if f.get("group") != part or f.get("match") in OFF_MATCH or f.get("car_specific") == "other_car":
+                continue
+            amounts = _amounts(f, parse)
+            texts = f.get("price_text") or []
+            key = (f.get("source"), tuple(texts) if isinstance(texts, list) else texts)
+            if not amounts or key in seen:
+                continue
+            seen.add(key)
+            row = {"text": " – ".join(texts) if isinstance(texts, list) else str(texts), "work": f.get("work"),
+                   "low": min(amounts), "top": max(amounts), "mid": sum(amounts) / len(amounts), "url": f.get("url"),
+                   "source": f.get("source"), "open_ended": any("+" in str(t) or " up" in str(t).lower() for t in texts)}
+            if f.get("work") in REPLACE_WORK or (not f.get("work") and f.get("type") == "part_price"):
+                replace.append(row)
+            elif f.get("work") in REPAIR_WORK or f.get("type") in ("repair_total", "labour"):
+                repair.append(row)
+        tops = [r["top"] for r in repair if not r["open_ended"]]
+        real = [t for t in tops if t <= median(tops) * outlier] if tops else []
+        rep_median = median(r["mid"] for r in repair) if repair else None
+        repl_median = median(r["mid"] for r in replace) if replace else None
+        rep_high = max(real) if real else rep_median
+        if rep_high is not None and repl_median is not None:
+            rep_high = min(rep_high, repl_median)  # a repair never costs more than replacing the part
+        if rep_median is not None and rep_high is not None:
+            rep_median = min(rep_median, rep_high)
+        if rep_median is None:  # no repair price: the replacement is what it costs
+            rep_median = rep_high = repl_median
+        out.append({"for": part, "issue": job.get("issue"), "severity": job.get("severity"), "action": job.get("action"),
+                    "repair": rep_median, "repair_high": rep_high, "replace": repl_median,
+                    "replace_high": max(r["top"] for r in replace) if replace else None,
+                    "repair_prices": sorted(repair, key=lambda r: r["mid"]),
+                    "replace_prices": sorted(replace, key=lambda r: r["mid"])})
+    return out
+
+
+def dealer_offer(figures: dict, queries: dict, car: dict, current_year: int, car_miles: float | None, per_mile: float,
+                 dealer: dict, tyre_items: list[dict], parse) -> dict:
+    """The offer range a dealer would pay (method above). dealer: markets.us.dealer as a dict. tyre_items: the tyre
+    lines of repairs() (taken off both ends)."""
+    severities = {str(p.get("severity") or "").lower() for p in queries.get("parts") or []}
+    condition = "fair" if severities & set(HEAVY) else "good"
+    values = market_values(figures.get("kept") or [], car, current_year, car_miles, per_mile,
+                           dealer["typical_miles_per_year"], condition)
+    parts = part_costs(figures, queries, parse, dealer["repair_outlier"])
+    tyres = sum(i["cost"] for i in tyre_items)
+    rep_mid = sum(p["repair"] or 0 for p in parts) + tyres
+    rep_high = sum(p["repair_high"] or 0 for p in parts) + tyres
+    base = {"condition": condition, "values": values,
+            "deductions": {"items": parts, "tyres": tyre_items, "repair_total": rep_mid, "repair_high_total": rep_high,
+                           "unpriced": [p["for"] for p in parts if p["repair"] is None]}}
+    ladder = [("trade_in", 1.0), ("private_party", dealer["private_party_ratio"]),
+              ("dealer_retail", dealer["dealer_retail_ratio"]), ("listings", dealer["dealer_retail_ratio"])]
+    start = None
+    for kind, ratio in ladder:
+        v = values.get(kind)
+        if v and (kind != "listings" or v["n"] >= dealer["min_listings"]):
+            start = {"source": kind, "value": v["median"], "ratio": ratio, "start": v["median"] * ratio}
+            break
+    if start is None:
+        return {**base, "status": "unavailable", "reason": "not enough market data for this car (no trade-in, private "
+                "party or dealer retail value, and fewer than "
+                f"{dealer['min_listings']} listings of its year)"}
+    low = start["start"] - rep_mid
+    gap = max(dealer["gap_min"], dealer["gap_pct"] * low)
+    high, high_source = low + gap, "min + gap"
+    for kind in ("private_party", "dealer_retail", "listings"):
+        v = values.get(kind)
+        if not v or (kind == "listings" and v["n"] < dealer["min_listings"]):
+            continue
+        if v["median"] > low + rep_high + gap:
+            high, high_source = v["median"] - rep_high, kind
+            break
+    low_r, high_r = _round(low), _round(high)
+    return {**base, "status": "ok", "low": low_r, "high": max(high_r, low_r), "gap": gap,
+            "min": {**start, "minus_repairs": rep_mid}, "max": {"source": high_source,
+                                                               "minus_repairs": rep_high if high_source != "min + gap" else None}}
