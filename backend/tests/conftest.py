@@ -16,6 +16,20 @@ _TEST_ORIGIN = "http://127.0.0.1:8000"
 if _TEST_ORIGIN not in os.environ.get("ALLOWED_ORIGINS", ""):
     os.environ["ALLOWED_ORIGINS"] = ",".join(o for o in (os.environ.get("ALLOWED_ORIGINS", ""), _TEST_ORIGIN) if o)
 
+# 14 Dec 2026: config.yaml has India off / US on (production default). The tests were written for India on / US off,
+# so every test reads a copy of config.yaml with that markets_on (test data only; config.yaml stays as it is).
+import tempfile  # noqa: E402
+
+import yaml  # noqa: E402
+
+import app.config as _config_mod  # noqa: E402
+
+_test_config = yaml.safe_load(_config_mod.CONFIG_PATH.read_text(encoding="utf-8"))
+_test_config["dev"]["markets_on"] = {"in": True, "us": False}
+_TEST_CONFIG_PATH = Path(tempfile.gettempdir()) / f"carlens-test-config-{os.getpid()}.yaml"
+_TEST_CONFIG_PATH.write_text(yaml.safe_dump(_test_config, sort_keys=False, allow_unicode=True), encoding="utf-8")
+_config_mod.CONFIG_PATH = _config_mod._CONFIG_PATH = _TEST_CONFIG_PATH
+
 
 @pytest.fixture(scope="session", autouse=True)
 def _fresh_test_tables():
