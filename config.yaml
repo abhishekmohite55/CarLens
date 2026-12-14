@@ -109,7 +109,7 @@ pricing:
 dev: # platform step 2 testing: the pipeline ends after this node; re-run buttons start the next ones
   stop_after: locate # India pipeline only: node name, or empty for the full pipeline
   stop_after_us: "" # US pipeline only: upload (= upload/vin: video + VIN saved, locate never starts) or a node name; empty = full pipeline
-  markets_on: { in: true, us: false } # off = no new runs, fresh runs, resumes or re-runs in that market (no AI / Tavily tokens); runs already working finish
+  markets_on: { in: false, us: true } # owner 14 Dec 2026: US product live, India off; off = no new runs, fresh runs, resumes or re-runs in that market (no AI / Tavily tokens); runs already working finish
 
 markets: # stage M0 (docs/backend/07-us-market.md §3, §9): settings that differ per market; everything else is shared
   default: in # market when no user pin, admin choice or country header decides (laptop: owner sets in / us)

@@ -2,6 +2,8 @@
 
 Upload a walkaround video of a used car and get a supported price range in INR. An AI pipeline finds the car's details, damage and tyre condition, searches the web for prices, and Python works out the price. Every step shows what was sent to each AI call and what came back.
 
+Live: **https://carlens.abhishekmohite.in** (AWS, Mumbai; see `deploy/README.md`).
+
 ## How it works
 
 ```
