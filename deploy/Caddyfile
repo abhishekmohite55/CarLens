@@ -1,4 +1,4 @@
-# Caddy on the server (platform stage 8.2). Gets and renews a free Let's Encrypt certificate for the DuckDNS name
+# Caddy on the server (platform stage 8.2). Gets and renews a free Let's Encrypt certificate for ORIGIN_HOST (origin.abhishekmohite.in)
 # by itself; only requests from CloudFront (they carry the secret header) reach the app.
 {$ORIGIN_HOST} {
 	@cloudfront header X-Origin-Secret {$ORIGIN_SECRET}
